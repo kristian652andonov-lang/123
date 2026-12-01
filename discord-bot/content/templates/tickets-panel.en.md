@@ -9,6 +9,7 @@
     {server}        the Discord server name
     {emoji:NAME}    a server emoji (see assets/README.md)
     {role:KEY}      a role mention (admin, moderator); nobody gets pinged
+    {maxFileSize}   the size up to which files posted in a ticket are kept when it is closed ("8 MB")
 -->
 # 📩 Support • Tickets
 Need help from the staff? Open a ticket: a private channel that only you and the staff can see.
@@ -29,4 +30,5 @@ Need help from the staff? Open a ticket: a private channel that only you and the
 • One issue per ticket.
 • Don't DM or ping the staff about your issue: requests are only accepted through tickets.
 • If it's about the game, add a link to your Steam profile or your SteamID64 right away.
+• Attach screenshots and short clips right in the ticket. Files over {maxFileSize} are not kept once the ticket is closed, so share long videos as a link (e.g. YouTube).
 • Be polite — it helps us help you faster 💚

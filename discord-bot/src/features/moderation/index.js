@@ -10,7 +10,7 @@
  *   strings.js   texts (English + Russian)
  */
 import { Events } from 'discord.js';
-import { onBanRemoved, runTempbanCheck, startTempbanTimer } from './bans.js';
+import { onBanAdded, onBanRemoved, recheckTempbans, startTempbanTimer } from './bans.js';
 import { forgetLock, lock, purge, say, slowmode, unlock } from './channels.js';
 import { COMMANDS } from './commands.js';
 import { modlogs, serverinfo, showCase, userinfo } from './info.js';
@@ -61,14 +61,16 @@ export default {
   autocomplete: { unban: unbanAutocomplete },
 
   init(ctx) {
+    ctx.client.on(Events.GuildBanAdd, (guildBan) => onBanAdded(ctx, guildBan));
     ctx.client.on(Events.GuildBanRemove, (guildBan) => onBanRemoved(ctx, guildBan));
     ctx.client.on(Events.ChannelDelete, (channel) => forgetLock(ctx, channel));
     startTempbanTimer(ctx);
   },
 
-  onReady(ctx) {
-    // Temporary bans that ran out while the bot was offline. Not awaited: lifting many bans can
-    // take a while and must not hold up the other modules (runTempbanCheck never rejects).
-    runTempbanCheck(ctx);
+  onReady(ctx, guild) {
+    // Unbans made while the bot was offline (or the server unavailable) and temporary bans that ran out
+    // meanwhile. Not awaited: lifting many bans can take a while and must not hold up the other modules
+    // (the check never rejects).
+    recheckTempbans(ctx, guild);
   },
 };

@@ -10,6 +10,7 @@ import serverlog from '../src/features/serverlog.js';
 import {
   addAuditLogEntry,
   addBan,
+  addRole,
   createFakeClient,
   createFakeGuild,
   createMember,
@@ -58,14 +59,17 @@ const when = (ms) => `<t:${Math.floor(ms / 1000)}:R>`;
 
 // ============================================================================= deleted messages
 
-test('message deleted: author, channel, time sent, the text as typed (markdown shown, not rendered) and the attachments; the entry pings nobody', async (t) => {
+test('message deleted: author, channel, time sent, the text as typed (markdown shown, not rendered) and the attachments by name (no dead links); the entry pings nobody', async (t) => {
   const w = await world(t);
   const author = createMember(w.guild, { roles: [w.roles.ru] });
   const friend = createMember(w.guild, { roles: [w.roles.ru] });
   const m = createMessage(w.ch['ru.chat'], {
     author,
     content: `[free nitro](https://evil.example) **hi** <@${friend.id}>`,
-    attachments: [{ name: 'pic [1].png', url: 'https://cdn.discordapp.com/attachments/1/2/pic.png', size: 2048 }],
+    attachments: [
+      { name: 'pic [1].png', url: 'https://cdn.discordapp.com/attachments/1/2/pic.png', size: 2048 },
+      { name: 'my_clip*.mp4', url: 'https://cdn.discordapp.com/attachments/1/3/my_clip.mp4', size: 20_000_000 },
+    ],
   });
   removeMessage(m);
   await emit(w, Events.MessageDelete, m);
@@ -79,7 +83,9 @@ test('message deleted: author, channel, time sent, the text as typed (markdown s
   assert.equal(field(e, 'Channel'), `<#${w.ch['ru.chat'].id}>`);
   assert.equal(field(e, 'Sent'), when(m.createdTimestamp));
   assert.equal(field(e, 'Content'), `\\[free nitro](https://evil.example) \\*\\*hi\\*\\* <@${friend.id}>`, 'no disguised link, no bold');
-  assert.equal(field(e, 'Attachments'), '[pic 1.png](https://cdn.discordapp.com/attachments/1/2/pic.png)');
+  // Discord deletes the files with the message: their names are listed as gone, not as links that lead nowhere.
+  assert.equal(field(e, 'Attachments (no longer available)'), '📎 pic [1].png\n📎 my\\_clip\\*.mp4');
+  assert.ok(!JSON.stringify(e).includes('/attachments/'), 'no link to the deleted files');
   assert.equal(e.footer.text, `ID: ${author.id}`);
   assert.ok(e.timestamp);
   assert.deepEqual(logPosts(w)[0].pings, { users: [], roles: [], everyone: false, repliedUser: false });
@@ -230,11 +236,12 @@ test('member left: their roles (highest first, no @everyone) and join time; an u
   assert.equal(field(e3, 'Roles'), 'None');
 });
 
-test('member updated: nickname and roles added/removed in one entry; nothing for an uncached old member, other changes, or memberUpdates off', async (t) => {
+test('member updated: nickname and roles added/removed in one entry (language roles left out); nothing for an uncached old member, other changes, or memberUpdates off', async (t) => {
   const w = await world(t);
-  const m = createMember(w.guild, { roles: [w.roles.en] });
+  const vip = addRole(w.guild, { name: 'VIP' });
+  const m = createMember(w.guild, { roles: [w.roles.en, vip] });
   const { oldMember } = setMemberNickname(m, 'Cool_*Nick*');
-  setMemberRoles(m, [w.roles.ru, w.roles.moderator]); // the same update: new nickname and roles
+  setMemberRoles(m, [w.roles.ru, w.roles.moderator]); // the same update: new nickname and roles (and a language switch)
   await emit(w, Events.GuildMemberUpdate, oldMember, m);
 
   const [e] = entries(w);
@@ -242,8 +249,8 @@ test('member updated: nickname and roles added/removed in one entry; nothing for
   assert.equal(e.color, 0x1e88e5);
   assert.equal(e.description, tag(m.user));
   assert.equal(field(e, 'Nickname'), '*(none)* → Cool\\_\\*Nick\\*');
-  assert.equal(field(e, 'Roles added'), `<@&${w.roles.moderator.id}> <@&${w.roles.ru.id}>`);
-  assert.equal(field(e, 'Roles removed'), `<@&${w.roles.en.id}>`);
+  assert.equal(field(e, 'Roles added'), `<@&${w.roles.moderator.id}>`, 'without the new language role');
+  assert.equal(field(e, 'Roles removed'), `<@&${vip.id}>`, 'without the old language role');
 
   const reset = setMemberNickname(m, null);
   await emit(w, Events.GuildMemberUpdate, reset.oldMember, reset.newMember);

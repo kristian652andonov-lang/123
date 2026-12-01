@@ -9,14 +9,24 @@
  *   config.logging.voice           voice channel joins, leaves and moves
  *   always                         bans and unbans made outside the bot (the bot's own are mod-log cases)
  *
- * The switches are read for every event, so /refresh applies changes right away. Messages of bots,
- * webhooks and Discord itself, and anything in the staff log channels, are never logged.
+ * The switches are read for every event, so /refresh applies changes right away. Never logged:
+ *   - messages of bots, webhooks and Discord itself, and anything in the staff log channels;
+ *   - admin-only channels (config/layout.js `adminOnly`): moderators read this log, but may not see those
+ *     channels. Threads count as their parent channel, a voice channel's text chat as the voice channel;
+ *     voice entries leave admin-only channels out;
+ *   - messages automod removed: automod reports those in its own entry (removedByAutomod);
+ *   - language-role changes: members switch language with the panel whenever they like.
+ * Deleted messages list their attachments by name only: Discord deletes the files with the message.
  * formatUser / formatContent are also used by automod for its own server-log entries.
  */
 import { AuditLogEvent, EmbedBuilder, Events, escapeMarkdown } from 'discord.js';
-import { tr } from '../core/i18n.js';
+import { LANGS, tr } from '../core/i18n.js';
+import { staffCategories } from '../core/layout.js';
 import { sendLog } from '../core/logs.js';
 import { sleep, truncate } from '../core/util.js';
+// automod.js imports formatUser / formatContent from this file in turn. Neither file calls the other while
+// it is loaded (only when an event arrives), so the two modules may import each other.
+import { removedByAutomod } from './automod.js';
 
 const COLORS = {
   delete: 0xe53935, // red
@@ -58,7 +68,7 @@ const S = {
     channel: 'Channel',
     sent: 'Sent',
     content: 'Content',
-    attachments: 'Attachments',
+    attachmentsGone: 'Attachments (no longer available)',
     before: 'Before',
     after: 'After',
     jump: 'Jump to message',
@@ -101,7 +111,7 @@ const S = {
     channel: 'Канал',
     sent: 'Отправлено',
     content: 'Текст',
-    attachments: 'Вложения',
+    attachmentsGone: 'Вложения (больше недоступны)',
     before: 'Было',
     after: 'Стало',
     jump: 'Перейти к сообщению',
@@ -175,10 +185,34 @@ function logEmbed(color, title, user = null) {
   return embed;
 }
 
-/** True when entries for `guild` can be posted and `channelId` (if given) is not a staff log channel. */
+/** True when entries for `guild` can be posted and what happens in `channelId` (if given) may be logged. */
 function canLog(ctx, guild, channelId = null) {
   if (!ctx.isManagedGuild(guild) || !ctx.channel(guild, 'staff.serverlog')) return false;
-  return !channelId || !LOG_CHANNELS.has(ctx.channelKeyOf(guild, channelId));
+  return !channelId || isLoggable(ctx, guild, channelId);
+}
+
+/** Ids of the staff categories that are admin-only as a whole (config/layout.js). */
+function adminOnlyCategoryIds(ctx, guild) {
+  const ids = staffCategories(ctx.layout)
+    .filter((category) => category.adminOnly)
+    .map((category) => ctx.category(guild, category.key)?.id);
+  return new Set(ids.filter(Boolean));
+}
+
+/**
+ * Whether what happens in `channelId` may go to the server log. Not for the staff log channels, and not for
+ * admin-only channels: `adminOnly` in config/layout.js (on the channel, or on its staff category for a
+ * channel made there by hand) hides them from moderators, who read this log. A thread counts as its parent
+ * channel, and a voice channel's text chat is the voice channel itself. A channel the bot does not know
+ * (not cached) is not logged either: where it is cannot be checked.
+ */
+function isLoggable(ctx, guild, channelId) {
+  const channel = guild.channels.cache.get(channelId);
+  const base = channel?.isThread() ? guild.channels.cache.get(channel.parentId) : channel;
+  if (!base) return false;
+  const key = ctx.channelKeyOf(guild, base.id);
+  if (key) return !LOG_CHANNELS.has(key) && !ctx.plan.channels.find((c) => c.key === key)?.adminOnly;
+  return !base.parentId || !adminOnlyCategoryIds(ctx, guild).has(base.parentId);
 }
 
 /** Messages of bots, webhooks and Discord itself ("pinned a message", "joined the server"…). */
@@ -196,6 +230,7 @@ function roleMentions(roles, guild) {
 
 async function onMessageDelete(ctx, message) {
   if (!ctx.config.logging?.messageDeletes || !message.inGuild()) return;
+  if (removedByAutomod(message.id)) return; // automod reports it in its own entry
   const { guild } = message;
   if (!canLog(ctx, guild, message.channelId)) return;
   const lang = staffLang(ctx);
@@ -221,9 +256,9 @@ async function onMessageDelete(ctx, message) {
     { name: tr(S, lang, 'content'), value: formatContent(message.content, lang) },
   );
   if (message.attachments.size) {
-    // Masked links: the file name stays readable even when the (long) CDN address is cut.
-    const files = message.attachments.map((a) => `[${escapeMarkdown(a.name).replace(/[[\]]/g, '')}](${a.url})`);
-    embed.addFields({ name: tr(S, lang, 'attachments'), value: joinLimited(files, '\n', 1024, lang) });
+    // Names only: Discord deletes the files together with the message, so a link would lead nowhere.
+    const files = message.attachments.map((a) => `📎 ${formatContent(a.name, lang, 200)}`);
+    embed.addFields({ name: tr(S, lang, 'attachmentsGone'), value: joinLimited(files, '\n', 1024, lang) });
   }
   await sendLog(ctx, guild, 'serverlog', { embeds: [embed] });
 }
@@ -232,14 +267,17 @@ async function onMessageBulkDelete(ctx, messages, channel) {
   if (!ctx.config.logging?.messageDeletes) return;
   const { guild } = channel;
   if (!canLog(ctx, guild, channel.id)) return;
+  // A spam burst automod removed is in automod's own entry.
+  const deleted = messages.filter((message, id) => !removedByAutomod(id));
+  if (!deleted.size) return;
   const lang = staffLang(ctx);
 
   // Whose messages they were, as far as the bot remembers them.
   const perAuthor = new Map();
-  for (const message of messages.values()) {
-    if (!message.partial) perAuthor.set(message.author.id, (perAuthor.get(message.author.id) ?? 0) + 1);
+  for (const message of deleted.values()) {
+    if (message && !message.partial) perAuthor.set(message.author.id, (perAuthor.get(message.author.id) ?? 0) + 1);
   }
-  const embed = logEmbed(COLORS.delete, tr(S, lang, 'deletedBulk', { count: messages.size })).addFields({
+  const embed = logEmbed(COLORS.delete, tr(S, lang, 'deletedBulk', { count: deleted.size })).addFields({
     name: tr(S, lang, 'channel'),
     value: `<#${channel.id}>`,
     inline: true,
@@ -329,8 +367,13 @@ async function onMemberUpdate(ctx, oldMember, newMember) {
     const nick = (name) => (name ? formatContent(name, lang, 100) : tr(S, lang, 'noNickname'));
     fields.push({ name: tr(S, lang, 'nickname'), value: `${nick(oldMember.nickname)} → ${nick(newMember.nickname)}` });
   }
-  const added = newMember.roles.cache.filter((role) => !oldMember.roles.cache.has(role.id));
-  const removed = oldMember.roles.cache.filter((role) => !newMember.roles.cache.has(role.id));
+  // Language roles are left out: members switch language with the panel as often as they like, and an
+  // entry for every switch would bury the rest of the log.
+  const languageRoles = new Set(LANGS.map((code) => ctx.role(guild, code)?.id).filter(Boolean));
+  /** Roles `a` has and `b` has not, without the language roles. */
+  const onlyIn = (a, b) => a.roles.cache.filter((role) => !b.roles.cache.has(role.id) && !languageRoles.has(role.id));
+  const added = onlyIn(newMember, oldMember);
+  const removed = onlyIn(oldMember, newMember);
   if (added.size) {
     fields.push({ name: tr(S, lang, 'rolesAdded'), value: joinLimited(roleMentions(added, guild), ' ', 1024, lang) });
   }
@@ -391,10 +434,13 @@ async function onBan(ctx, ban, banned) {
 // ----------------------------------------------------------------------------- voice
 
 async function onVoiceStateUpdate(ctx, oldState, newState) {
-  const [from, to] = [oldState.channelId, newState.channelId];
-  if (!ctx.config.logging?.voice || from === to) return; // mute, deafen, stream… are not logged
+  if (!ctx.config.logging?.voice || oldState.channelId === newState.channelId) return; // mute, deafen, stream… are not logged
   const { guild } = newState;
   if (!canLog(ctx, guild)) return;
+  // Admin-only voice channels are left out, as if the member had not been there.
+  const shown = (id) => (id && isLoggable(ctx, guild, id) ? id : null);
+  const [from, to] = [shown(oldState.channelId), shown(newState.channelId)];
+  if (!from && !to) return;
   const lang = staffLang(ctx);
   const user = (newState.member ?? oldState.member)?.user ?? { id: newState.id };
 

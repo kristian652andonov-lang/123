@@ -25,6 +25,7 @@ import {
   removeMessage,
   seedLayout,
   snowflake,
+  textOf,
 } from './helpers/fake-discord.js';
 
 /** The rules most tests run with (the shipped config has blocked words off and higher limits). */
@@ -308,10 +309,16 @@ test('spam: a burst over maxMessages in perSeconds is removed (one bulk delete p
   const [timeout, ...again] = timeouts(w);
   assert.equal(again.length, 0, 'one mute');
   assert.equal(timeout.targetId, author.id);
-  assert.match(timeout.reason, /Автомодерация: спам/, 'reason in the member’s language (audit log)');
+  // Staff records (audit log, case, mod-log) are in config.staffLanguage (en); only the DM is in the member's language (ru).
+  assert.match(timeout.reason, /AutoMod: spam/, 'audit log: staff language');
   assert.ok(author.isCommunicationDisabled());
   assert.ok(Math.abs(author.communicationDisabledUntilTimestamp - (Date.now() + 10 * 60_000)) < 5000, 'muted for 10 minutes');
-  assert.deepEqual(w.g.cases.map((c) => [c.type, c.targetId, c.moderatorId, c.durationMs]), [['mute', author.id, w.client.user.id, 600_000]]);
+  assert.deepEqual(
+    w.g.cases.map((c) => [c.type, c.targetId, c.moderatorId, c.durationMs, c.reason]),
+    [['mute', author.id, w.client.user.id, 600_000, 'AutoMod: spam']],
+  );
+  assert.equal(author.user.dms.length, 1);
+  assert.match(textOf(author.user.dms[0]), /Автомодерация: спам/, 'the DM: the member’s language');
 
   assert.deepEqual(notices(w, ru), [`⛔ <@${author.id}>, пожалуйста, не спамьте: ваши сообщения удалены. Вам выдан мут на 10 мин.`]);
   assert.deepEqual(notices(w, en), []);

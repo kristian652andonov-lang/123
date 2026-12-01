@@ -37,6 +37,21 @@ function targetOf(interaction) {
   return { user: interaction.options.getUser('user', true), member: interaction.options.getMember('user') };
 }
 
+/** Answers of Discord that mean "not on this server". */
+const NOT_MEMBER = new Set([RESTJSONErrorCodes.UnknownMember, RESTJSONErrorCodes.UnknownUser]);
+
+/** The member with this id, or null when they are not on the server (asks Discord if not cached). */
+async function memberById(guild, userId) {
+  const cached = guild.members.cache.get(userId);
+  if (cached) return cached;
+  try {
+    return await guild.members.fetch(userId);
+  } catch (err) {
+    if (NOT_MEMBER.has(discordCode(err))) return null;
+    throw err;
+  }
+}
+
 /** Role-hierarchy check (core/perms.js). Replies and returns false when the action is not allowed. */
 async function allowedOn(ctx, interaction, user, member, action) {
   const problem = hierarchyError(ctx, interaction.guild, interaction.member, user, member, action);
@@ -345,6 +360,9 @@ export async function delwarn(ctx, interaction) {
   const warning = getCase(ctx, guild.id, id);
   if (warning?.type !== 'warn') return refuse(interaction, tr(S, lang, 'warnNotFound', { id }));
   if (!warning.active) return refuse(interaction, tr(S, lang, 'warnInactive', { id }));
+  // Same rule as /warn: not your own warnings, nor those of someone with the same or a higher role.
+  const targetMember = await memberById(guild, warning.targetId);
+  if (!(await allowedOn(ctx, interaction, { id: warning.targetId }, targetMember, 'warn'))) return;
 
   await defer(ctx, interaction);
   deactivateCase(ctx, guild.id, warning.id);
@@ -369,7 +387,9 @@ export async function clearwarns(ctx, interaction) {
   if (!(await requirePermission(ctx, interaction, PermissionFlagsBits.ModerateMembers))) return;
   const lang = ctx.interactionLang(interaction);
   const { guild } = interaction;
-  const user = interaction.options.getUser('user', true);
+  const { user, member } = targetOf(interaction);
+  // Same rule as /warn: not your own warnings, nor those of someone with the same or a higher role.
+  if (!(await allowedOn(ctx, interaction, user, member, 'warn'))) return;
   const list = activeWarnings(ctx, guild.id, user.id);
   if (!list.length) return refuse(interaction, tr(S, lang, 'noWarnings', { user: userLabel(user) }));
 

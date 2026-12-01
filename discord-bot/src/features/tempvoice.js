@@ -5,7 +5,9 @@
  * a personal voice channel named after the member (config.tempVoice.name, e.g. "🔊│Alex") in the
  * hub's category and moves the member into it. The channel copies the category's permissions, so
  * it stays inside that language's section, and its owner may rename it, set a user limit and move
- * people (Manage Channels / Move Members on that channel only). It is deleted once it is empty.
+ * people (Manage Channels / Move Members on that channel only). Who may see and join it comes only
+ * from the category's (language role) permissions — the owner's own overwrite grants neither — so
+ * an owner who switches language loses it like the rest of that section. It is deleted once it is empty.
  *
  * A member who still owns a channel in that section is moved back into it instead of getting a
  * second one. A member gets at most one new channel every 10 seconds: joining the hub during that
@@ -13,6 +15,8 @@
  *
  * Store, g.tempVoice[channelId] = { ownerId, createdAt }. Channels left over from before a restart
  * are cleaned up on start-up; records of channels deleted by hand are dropped on channelDelete.
+ * A record is never dropped while Discord has not sent the server (guild.available = false): its
+ * channels are unknown then, not deleted.
  */
 import { ChannelType, Events, OverwriteType, PermissionFlagsBits, RESTJSONErrorCodes } from 'discord.js';
 import { LANGS, pickLang, tr } from '../core/i18n.js';
@@ -25,12 +29,14 @@ const ARRIVAL_GRACE_MS = 5_000;
 /** Discord's limit for channel names. */
 const MAX_NAME = 100;
 const DEFAULT_NAME = '🔊│{username}';
-/** What the owner may do in their own channel (on top of the category's permissions). */
+/**
+ * What the owner may do in their own channel, on top of the category's permissions. Not View Channel
+ * or Connect: a member overwrite beats the role overwrites, so the owner would keep seeing and joining
+ * the channel after switching to the other language (seeing and joining come from the language role).
+ */
 const OWNER_PERMISSIONS =
-  PermissionFlagsBits.ViewChannel |
   PermissionFlagsBits.ManageChannels |
   PermissionFlagsBits.MoveMembers |
-  PermissionFlagsBits.Connect |
   PermissionFlagsBits.Speak |
   PermissionFlagsBits.Stream;
 /** Move failures meaning "the member is no longer in voice / on the server": normal, not logged. */
@@ -139,10 +145,12 @@ function ownChannel(ctx, guild, userId, parentId) {
 async function deleteTempChannel(ctx, guild, channelId) {
   const g = ctx.store.guild(guild.id);
   const record = g.tempVoice[channelId];
+  const channel = guild.channels.cache.get(channelId);
+  // Discord has not sent the server (outage): the channel is unknown, not gone. Keep it on record.
+  if (!channel && !guild.available) return false;
   // Forgotten first, so that its owner re-joining the hub meanwhile is not sent into it.
   delete g.tempVoice[channelId];
   ctx.store.save();
-  const channel = guild.channels.cache.get(channelId);
   if (!channel) return true;
   try {
     await channel.delete(tr(S, staffLang(ctx), 'reasonEmpty'));
@@ -305,6 +313,9 @@ export default {
 
   /** Channels left over from before the restart: forget the deleted ones, delete the empty ones. */
   async onReady(ctx, guild) {
+    // Discord has not sent the server yet (outage): no channels or voice states are loaded, so every
+    // channel would look deleted or empty. src/bot.js calls onReady again once the server is available.
+    if (!guild.available) return;
     const g = ctx.store.guild(guild.id);
     let cleaned = 0;
     for (const id of Object.keys(g.tempVoice)) {

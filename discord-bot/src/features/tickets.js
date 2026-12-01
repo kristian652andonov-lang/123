@@ -6,17 +6,30 @@
  * (subject + details); sending it creates a private text channel "ticket-0001-name" in the hidden
  * tickets category that only the member, the Moderator role, admins and the bot can see. Its first
  * message pings the member (and the Moderator role with tickets.pingStaff) and has Close / Claim
- * buttons. Closing (button + confirmation, or /ticket close) saves a .txt transcript to the
- * ticket-log channel and deletes the channel a few seconds later. Staff add or remove members
- * with /ticket add|remove.
+ * buttons. Staff add or remove members with /ticket add|remove.
+ *
+ * Closing (the button + a confirmation; /ticket close: staff at once, the author after the same
+ * confirmation) saves the conversation before the channel goes: a .txt transcript, plus the files
+ * posted in the ticket up to SAVE_FILE_MAX_BYTES each (Discord deletes them with the channel, and
+ * their links expire), to the ticket-log channel, and a copy of the transcript to
+ * data/transcripts/. The channel is deleted a few seconds later — but only if the copy reached the
+ * ticket log: otherwise the ticket stays open and its channel says why.
+ *
+ * Against ticket spam: after opening a ticket a member waits OPEN_COOLDOWN_MS before the next one
+ * (staff excepted), a ticket that is being closed still counts toward tickets.maxOpenPerUser until
+ * its channel is deleted, and the Moderator role is pinged at most once per member every
+ * STAFF_PING_COOLDOWN_MS.
  *
  * Store, g.tickets: `next` = number of the next ticket; `open[channelId]` = { userId, number,
  * lang, createdAt, subject, claimedBy? }. Records of ticket channels deleted by hand are dropped
- * on channelDelete (and on start-up for channels deleted while the bot was offline).
+ * on channelDelete (and on start-up for channels deleted while the bot was offline — never while
+ * Discord has not sent the server yet, guild.available = false).
  *
  * customIds: ticket:open:<lang> (panel) → ticket:modal:<lang> (form) · ticket:claim ·
  *            ticket:close → ticket:confirmclose:<channelId> (private confirmation)
  */
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import {
   ActionRowBuilder,
   AttachmentBuilder,
@@ -40,6 +53,7 @@ import {
 import { COMMON, LANGS, tr } from '../core/i18n.js';
 import { sendLog } from '../core/logs.js';
 import { safeDM, syncMessages } from '../core/messages.js';
+import { PATHS } from '../core/paths.js';
 import { parseEmbedTemplate, readTemplate, render } from '../core/template.js';
 import { discordCode, toChannelSlug, truncate } from '../core/util.js';
 
@@ -59,6 +73,24 @@ const TRANSCRIPT_MAX = 5000;
 const CLOSED_COLOR = 0xed4245;
 /** Minimum time between two "the tickets category is full" notices in the ticket log. */
 const FULL_NOTICE_MS = 10 * 60 * 1000;
+/** After opening a ticket, a member (not the staff) waits this long before opening the next one. */
+const OPEN_COOLDOWN_MS = 5 * 60 * 1000;
+/** The Moderator role is pinged at most once per member in this time. */
+const STAFF_PING_COOLDOWN_MS = 10 * 60 * 1000;
+/**
+ * Files posted in a ticket are re-posted to the ticket log when it is closed, up to this size each
+ * (every server accepts it: Discord's upload limit is 10 MB without boosts). Bigger ones are only named.
+ */
+const SAVE_FILE_MAX_BYTES = 8 * 1024 * 1024;
+/** At most this many files and bytes are kept per ticket (they are held in memory until posted). */
+const SAVE_MAX_FILES = 50;
+const SAVE_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+/** One ticket-log message carries at most 10 files (Discord's limit) and this many bytes. */
+const UPLOAD_MAX_FILES = 10;
+const UPLOAD_MAX_BYTES = 8 * 1024 * 1024;
+/** Time allowed to download one file, and all files of a ticket together. */
+const DOWNLOAD_TIMEOUT_MS = 30_000;
+const DOWNLOAD_BUDGET_MS = 2 * 60 * 1000;
 const NO_MENTIONS = Object.freeze({ parse: [] });
 
 /** What a member may do in their own ticket (also given by /ticket add). */
@@ -107,6 +139,9 @@ const S = {
     busy: '⏳ Your ticket is being created, one moment…',
     limitOne: '📩 You already have an open ticket: {channels}\nPlease continue there, the staff will answer you soon.',
     limitMany: '📩 You already have {count} open tickets: {channels}\nPlease continue there, or close one of them first.',
+    stillClosing: '⏳ Your previous ticket is still being closed. Please try again in a few seconds.',
+    // {when} is a Discord timestamp shown as "in 4 minutes" in the reader's language.
+    cooldown: '⏳ Please wait a little: you can open a new ticket {when}.',
     created: '✅ Your ticket is ready: {channel}\nThe staff will answer you there.',
     createFailed: "❌ I couldn't create a channel for your ticket. Please let the staff know.",
     categoryFull: '😔 Too many tickets are open right now. Please try again a bit later.',
@@ -117,6 +152,7 @@ const S = {
       'Hi {user}! Thanks for reaching out 💚\n' +
       'The staff will answer here as soon as they can. Meanwhile, add anything that may help: ' +
       'screenshots, videos, a link to your Steam profile.\n' +
+      'Files over {size} are not kept once the ticket is closed, so share long videos as a link (e.g. YouTube).\n' +
       'Once everything is sorted out, press **Close ticket**.',
     fieldSubject: 'Subject',
     fieldDetails: 'Details',
@@ -130,12 +166,18 @@ const S = {
     // CLOSE_DELAY_MS is 5 s.
     closedNotice: '🔒 The ticket was closed by {user}. This channel will be deleted in {seconds} seconds.',
     deleteFailed: "⚠️ I couldn't delete this channel. Please delete it by hand.",
-    // Replies to whoever presses a ticket button or uses /ticket
+    // Replies to whoever presses a ticket button or uses /ticket (and the notice in the ticket)
     notTicket: '❌ This only works inside a ticket channel.',
     notOwnerOrStaff: '❌ Only the author of the ticket or the staff can close it.',
-    closeConfirm: '⚠️ Close this ticket? The channel will be deleted; a copy of the conversation is kept for the staff.',
+    closeConfirm:
+      '⚠️ Close this ticket? The channel will be deleted. The staff keep a copy of the conversation ' +
+      'and of the attached files up to {size}; bigger files are not kept.',
+    closeConfirmNoCopy: '⚠️ Close this ticket? The channel will be deleted together with the whole conversation.',
     confirmButton: 'Yes, close it',
     closing: '🔒 Closing the ticket…',
+    notClosed:
+      "⚠️ The ticket was not closed: I couldn't save a copy of the conversation to the ticket log. " +
+      'Staff: check the ticket-log channel (or run /setup), then close the ticket again.',
     alreadyClosing: '⏳ This ticket is already being closed.',
     wrongTicket: '❌ This button belongs to another ticket.',
     claimed: '✅ You have claimed this ticket.',
@@ -155,11 +197,14 @@ const S = {
     logCategoryFull:
       '⚠️ New tickets cannot be opened: the tickets category already has 50 channels, the most Discord allows. ' +
       'Please close some old tickets.',
+    logFiles: '📎 Ticket #{number}: files, part {part} of {parts}',
     fieldMember: 'Member',
     fieldChannel: 'Channel',
     fieldClosedBy: 'Closed by',
     fieldOpened: 'Opened',
     fieldMessages: 'Messages',
+    fieldFiles: 'Files',
+    filesSummary: 'saved: {saved} · not saved: {notSaved}',
     // Transcript file (config.staffLanguage)
     tTitle: 'Ticket #{number} — {server}',
     tMember: 'Member: {tag} ({id})',
@@ -170,6 +215,12 @@ const S = {
     tCountLimited: 'Messages: the last {count} only (tickets.transcriptLimit; times in UTC)',
     tEmbed: 'embed',
     tAttachments: 'attachments',
+    // How the transcript names a file: saved ones by the name they have in the ticket log.
+    tRenamed: '{name} (original name: {original})',
+    tTooLarge: '{name} (not saved: too large, {size})',
+    tTooMany: '{name} (not saved: too many files in this ticket)',
+    tFailed: '{name} (not saved: download failed)',
+    megabytes: '{n} MB',
     // Audit log (config.staffLanguage)
     reasonOpen: 'Ticket #{number} opened by {tag}',
     reasonClose: 'Ticket #{number} closed by {tag}',
@@ -190,6 +241,9 @@ const S = {
     busy: '⏳ Твой тикет уже создаётся, подожди секунду…',
     limitOne: '📩 У тебя уже есть открытый тикет: {channels}\nПродолжай там, администрация скоро ответит.',
     limitMany: '📩 У тебя уже открыто тикетов: {count} — {channels}\nПродолжай в них или сначала закрой один из них.',
+    stillClosing: '⏳ Твой прошлый тикет ещё закрывается. Попробуй снова через несколько секунд.',
+    // {when}: «через 4 минуты» (Discord shows it in the reader's language).
+    cooldown: '⏳ Подожди немного: новый тикет можно будет создать {when}.',
     created: '✅ Тикет создан: {channel}\nАдминистрация ответит тебе там.',
     createFailed: '❌ Не получилось создать канал для тикета. Пожалуйста, сообщи об этом администрации.',
     categoryFull: '😔 Сейчас открыто слишком много тикетов. Попробуй чуть позже.',
@@ -199,6 +253,7 @@ const S = {
       'Привет, {user}! Спасибо за обращение 💚\n' +
       'Администрация ответит здесь, как только сможет. А пока добавь всё, что поможет разобраться: ' +
       'скриншоты, видео, ссылку на профиль Steam.\n' +
+      'Файлы больше {size} после закрытия тикета не сохраняются, поэтому длинные видео лучше присылать ссылкой (например, на YouTube).\n' +
       'Когда вопрос будет решён, нажми **Закрыть тикет**.',
     fieldSubject: 'Тема',
     fieldDetails: 'Описание',
@@ -214,9 +269,15 @@ const S = {
     deleteFailed: '⚠️ Не получилось удалить этот канал. Удалите его вручную.',
     notTicket: '❌ Это работает только в канале тикета.',
     notOwnerOrStaff: '❌ Закрыть тикет может только его автор или администрация.',
-    closeConfirm: '⚠️ Закрыть тикет? Канал будет удалён, а копия переписки сохранится у администрации.',
+    closeConfirm:
+      '⚠️ Закрыть тикет? Канал будет удалён. У администрации останется копия переписки ' +
+      'и приложенных файлов размером до {size}; более крупные файлы не сохраняются.',
+    closeConfirmNoCopy: '⚠️ Закрыть тикет? Канал будет удалён вместе со всей перепиской.',
     confirmButton: 'Да, закрыть',
     closing: '🔒 Закрываю тикет…',
+    notClosed:
+      '⚠️ Тикет не закрыт: не получилось сохранить копию переписки в лог тикетов. ' +
+      'Администрация, проверьте канал лога тикетов (или запустите /setup) и закройте тикет ещё раз.',
     alreadyClosing: '⏳ Тикет уже закрывается.',
     wrongTicket: '❌ Эта кнопка относится к другому тикету.',
     claimed: '✅ Вы взяли тикет в работу.',
@@ -234,11 +295,14 @@ const S = {
     logCategoryFull:
       '⚠️ Новые тикеты не открываются: в категории тикетов уже 50 каналов — это максимум Discord. ' +
       'Пожалуйста, закройте старые тикеты.',
+    logFiles: '📎 Тикет #{number}: файлы, часть {part} из {parts}',
     fieldMember: 'Участник',
     fieldChannel: 'Канал',
     fieldClosedBy: 'Кто закрыл',
     fieldOpened: 'Открыт',
     fieldMessages: 'Сообщений',
+    fieldFiles: 'Файлы',
+    filesSummary: 'сохранено: {saved} · не сохранено: {notSaved}',
     tTitle: 'Тикет #{number} — {server}',
     tMember: 'Участник: {tag} ({id})',
     tSubject: 'Тема: {subject}',
@@ -248,6 +312,11 @@ const S = {
     tCountLimited: 'Сообщений: только последние {count} (tickets.transcriptLimit; время в UTC)',
     tEmbed: 'эмбед',
     tAttachments: 'вложения',
+    tRenamed: '{name} (исходное имя: {original})',
+    tTooLarge: '{name} (не сохранён: слишком большой, {size})',
+    tTooMany: '{name} (не сохранён: в тикете слишком много файлов)',
+    tFailed: '{name} (не сохранён: не удалось скачать)',
+    megabytes: '{n} МБ',
     reasonOpen: 'Тикет #{number} от {tag}',
     reasonClose: 'Тикет #{number} закрыт (по запросу {tag})',
     reasonAdd: 'Тикет #{number}: доступ для {target} (по запросу {tag})',
@@ -263,6 +332,31 @@ const closing = new Set();
 const syncing = new Map();
 /** guildId → when the staff were last told that the tickets category is full. */
 const fullNoticeAt = new Map();
+/** 'guildId:userId' → when the member last opened a ticket (entries older than OPEN_COOLDOWN_MS are dropped). */
+const lastOpened = new Map();
+/** 'guildId:userId' → when the Moderator role was last pinged for one of the member's tickets. */
+const lastStaffPing = new Map();
+
+/**
+ * File access of closed tickets, replaceable in tests (e.g. with `t.mock.method(ticketIO, 'download', …)`):
+ *  - download(url, { maxBytes, timeoutMs }) → Buffer: a file posted in a ticket, from Discord's CDN;
+ *  - transcriptDir() → the folder that keeps a copy of every transcript (data/transcripts).
+ */
+export const ticketIO = {
+  download: downloadFile,
+  transcriptDir: () => path.join(PATHS.data, 'transcripts'),
+};
+
+/** GET `url` (global fetch) as a Buffer of at most `maxBytes`. Throws on HTTP errors, timeouts and bigger files. */
+async function downloadFile(url, { maxBytes, timeoutMs }) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const tooLarge = () => Object.assign(new Error(`larger than ${maxBytes} bytes`), { tooLarge: true });
+  if (Number(response.headers.get('content-length')) > maxBytes) throw tooLarge();
+  const data = Buffer.from(await response.arrayBuffer());
+  if (data.length > maxBytes) throw tooLarge();
+  return data;
+}
 
 // ----------------------------------------------------------------------------- helpers
 
@@ -275,6 +369,15 @@ const userLabel = (user) => `<@${user.id}> \`${String(user.tag).replace(/`/g, '�
 const utcStamp = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') : '?');
 /** Discord timestamp shown in each reader's own time zone: 'f' = date and time, 'R' = "2 hours ago". */
 const timestamp = (ms, style) => `<t:${Math.floor(ms / 1000)}:${style}>`;
+/** Key of the per-member maps (lastOpened, lastStaffPing). */
+const memberKey = (guildId, userId) => `${guildId}:${userId}`;
+
+/** '8 MB' / '8 МБ', '24.3 MB' / '24,3 МБ'. */
+function formatSize(bytes, lang) {
+  const mb = bytes / (1024 * 1024);
+  const n = Number.isInteger(mb) ? String(mb) : mb.toFixed(1);
+  return tr(S, lang, 'megabytes', { n: lang === 'ru' ? n.replace('.', ',') : n });
+}
 
 /** User text squeezed onto one line of at most `max` characters. */
 function oneLine(text, max) {
@@ -322,6 +425,11 @@ function beginClose(channelId) {
   return true;
 }
 
+/** Forget the entries of a time-stamped Map that are at least `ms` old. */
+function prune(map, ms, now) {
+  for (const [key, at] of map) if (now - at >= ms) map.delete(key);
+}
+
 /** Private answer: a new reply, or an edit of the deferred / updated one. Nothing pings. */
 async function answer(interaction, content) {
   const options = { content, components: [], allowedMentions: NO_MENTIONS };
@@ -343,7 +451,8 @@ function serialized(guildId, task) {
 // ----------------------------------------------------------------------------- panels
 
 function panelPayload(ctx, guild, lang) {
-  let text = parseEmbedTemplate(render(ctx, guild, readTemplate('tickets-panel', lang) ?? '', { lang }));
+  const vars = { maxFileSize: formatSize(SAVE_FILE_MAX_BYTES, lang) };
+  let text = parseEmbedTemplate(render(ctx, guild, readTemplate('tickets-panel', lang) ?? '', { lang, vars }));
   if (!text.title && !text.description) {
     ctx.log.warn(`[tickets] content/templates/tickets-panel.${lang}.md is missing or empty: using a short built-in text.`);
     text = parseEmbedTemplate(tr(S, lang, 'panelFallback'));
@@ -368,10 +477,11 @@ async function removePanel(ctx, guild, key) {
   const channel = guild.channels.cache.get(record.channelId);
   if (channel?.isTextBased()) {
     await syncMessages(ctx, guild, key, channel, []);
-  } else {
+  } else if (guild.available) {
     delete g.messages[key]; // the channel is gone, and its messages with it
     ctx.store.save();
   }
+  // (Server not sent by Discord yet: its channels are unknown, not gone. The record stays.)
 }
 
 async function syncPanel(ctx, guild, lang, enabled) {
@@ -403,18 +513,21 @@ async function syncPanels(ctx, guild) {
 
 // ----------------------------------------------------------------------------- opening a ticket
 
-/** Channel ids of the member's open tickets. Forgets tickets whose channel no longer exists. */
+/**
+ * Channel ids of the member's tickets, including those being closed (they count until their channel
+ * is deleted). Forgets tickets whose channel no longer exists.
+ */
 function openTicketsOf(ctx, guild, userId) {
   const open = ctx.store.guild(guild.id).tickets.open;
   const ids = [];
   let changed = false;
   for (const [channelId, record] of Object.entries(open)) {
     if (record?.userId !== userId) continue;
-    if (!guild.channels.cache.has(channelId)) {
+    if (guild.channels.cache.has(channelId) || !guild.available) {
+      ids.push(channelId);
+    } else {
       delete open[channelId];
       changed = true;
-    } else if (!closing.has(channelId)) {
-      ids.push(channelId);
     }
   }
   if (changed) ctx.store.save();
@@ -425,8 +538,32 @@ function openTicketsOf(ctx, guild, userId) {
 function limitMessage(ctx, guild, userId, lang) {
   const open = openTicketsOf(ctx, guild, userId);
   if (open.length < settings(ctx).maxOpen) return null;
+  if (open.some((id) => closing.has(id))) return tr(S, lang, 'stillClosing');
   const channels = open.map((id) => `<#${id}>`).join(', ');
   return tr(S, lang, open.length === 1 ? 'limitOne' : 'limitMany', { channels, count: open.length });
+}
+
+/** The refusal when the member opened a ticket less than OPEN_COOLDOWN_MS ago (staff: never), else null. */
+function cooldownMessage(ctx, member, lang) {
+  if (ctx.isStaff(member)) return null;
+  prune(lastOpened, OPEN_COOLDOWN_MS, Date.now());
+  const at = lastOpened.get(memberKey(member.guild.id, member.id));
+  return at === undefined ? null : tr(S, lang, 'cooldown', { when: timestamp(at + OPEN_COOLDOWN_MS, 'R') });
+}
+
+/** The refusal for a member who may not open a ticket now (limit, closing, cooldown), else null. */
+function refusalFor(ctx, interaction, lang) {
+  return limitMessage(ctx, interaction.guild, interaction.user.id, lang) ?? cooldownMessage(ctx, interaction.member, lang);
+}
+
+/** True (and remembered) if the Moderator role may be pinged for a ticket of `userId` now. */
+function mayPingStaff(guildId, userId) {
+  const now = Date.now();
+  prune(lastStaffPing, STAFF_PING_COOLDOWN_MS, now);
+  const key = memberKey(guildId, userId);
+  if (lastStaffPing.has(key)) return false;
+  lastStaffPing.set(key, now);
+  return true;
 }
 
 function ticketModal(lang) {
@@ -457,9 +594,9 @@ function ticketModal(lang) {
     );
 }
 
-/** 'ticket:open:<lang>' (panel button): show the form, unless the member is at the limit. */
+/** 'ticket:open:<lang>' (panel button): show the form, unless the member may not open a ticket now. */
 async function onOpenButton(ctx, interaction, lang) {
-  const { guild, user } = interaction;
+  const { user } = interaction;
   if (!settings(ctx).enabled) {
     await answer(interaction, tr(S, lang, 'disabled'));
     return;
@@ -468,7 +605,7 @@ async function onOpenButton(ctx, interaction, lang) {
     await answer(interaction, tr(S, lang, 'busy'));
     return;
   }
-  const refusal = limitMessage(ctx, guild, user.id, lang);
+  const refusal = refusalFor(ctx, interaction, lang);
   if (refusal) {
     await answer(interaction, refusal);
     return;
@@ -518,7 +655,7 @@ function introEmbed(ctx, user, record, details) {
     .setColor(ctx.brandColor())
     .setAuthor({ name: user.tag, iconURL: user.displayAvatarURL() })
     .setTitle(tr(S, lang, 'introTitle', { number: pad(record.number) }))
-    .setDescription(tr(S, lang, 'introText', { user: `<@${user.id}>` }))
+    .setDescription(tr(S, lang, 'introText', { user: `<@${user.id}>`, size: formatSize(SAVE_FILE_MAX_BYTES, lang) }))
     .addFields(
       { name: tr(S, lang, 'fieldSubject'), value: fieldText(record.subject) },
       { name: tr(S, lang, 'fieldDetails'), value: fieldText(details) },
@@ -588,8 +725,10 @@ async function openTicket(ctx, interaction, { category, lang, subject, details }
   const record = { userId: user.id, number, lang, createdAt: Date.now(), subject };
   g.tickets.open[channel.id] = record;
   ctx.store.save();
+  lastOpened.set(memberKey(guild.id, user.id), Date.now());
 
-  const moderator = settings(ctx).pingStaff ? ctx.role(guild, 'moderator') : null;
+  const role = settings(ctx).pingStaff ? ctx.role(guild, 'moderator') : null;
+  const moderator = role && mayPingStaff(guild.id, user.id) ? role : null;
   try {
     await channel.send({
       content: moderator ? `<@${user.id}> <@&${moderator.id}>` : `<@${user.id}>`,
@@ -619,7 +758,7 @@ async function onModalSubmit(ctx, interaction, lang) {
     await answer(interaction, tr(S, lang, 'busy'));
     return;
   }
-  const refusal = limitMessage(ctx, guild, user.id, lang);
+  const refusal = refusalFor(ctx, interaction, lang);
   if (refusal) {
     await answer(interaction, refusal);
     return;
@@ -704,8 +843,80 @@ function sortOldestFirst(messages) {
   return messages.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
 }
 
-/** One message of the transcript: "[2026-12-01 13:45] tag: text [attachments: urls]", or null if empty. */
-function transcriptLine(message, lang) {
+/**
+ * The name a saved file gets in the ticket log: '03-clip.mp4' (numbered in the order the files were
+ * posted, so two 'image.png' stay apart; plain ASCII). A 'SPOILER_' prefix stays in front, so the
+ * file stays hidden behind a spoiler there too.
+ */
+function savedFileName(index, original) {
+  let name = String(original || 'file');
+  const spoiler = /^SPOILER_/i.test(name);
+  if (spoiler) name = name.slice('SPOILER_'.length);
+  const ext = path.extname(name).replace(/[^\w.]/g, '').slice(0, 12);
+  const stem =
+    path
+      .basename(name, path.extname(name))
+      .replace(/[^\w-]+/g, '_')
+      .replace(/^[_-]+|[_-]+$/g, '')
+      .slice(0, 60) || 'file';
+  const prefix = `${String(index).padStart(2, '0')}-`;
+  return { name: `${spoiler ? 'SPOILER_' : ''}${prefix}${stem}${ext}`, renamed: `${stem}${ext}` !== name };
+}
+
+/**
+ * Download the files posted in the ticket so they can be re-posted to the ticket log: Discord
+ * deletes them with the channel (and their links expire anyway). Files over SAVE_FILE_MAX_BYTES,
+ * those past SAVE_MAX_FILES / SAVE_MAX_TOTAL_BYTES / DOWNLOAD_BUDGET_MS and failed downloads are
+ * only named in the transcript. Never throws.
+ * @returns {Promise<{ notes: Map<string, string>, files: { name: string, data: Buffer }[], notSaved: number }>}
+ *   notes: attachment id → how the transcript names it (in `lang`)
+ */
+async function saveAttachments(ctx, messages, { lang, number }) {
+  const notes = new Map();
+  const files = [];
+  let total = 0;
+  let notSaved = 0;
+  let index = 0;
+  const deadline = Date.now() + DOWNLOAD_BUDGET_MS;
+  for (const message of messages) {
+    for (const attachment of message.attachments.values()) {
+      index++;
+      const rawName = String(attachment.name || 'file');
+      const original = oneLine(rawName, 100);
+      let size = formatSize(Number(attachment.size) || 0, lang);
+      let problem = 'tFailed';
+      const bytes = Number(attachment.size) || 0;
+      if (bytes > SAVE_FILE_MAX_BYTES) problem = 'tTooLarge';
+      else if (files.length >= SAVE_MAX_FILES || total + bytes > SAVE_MAX_TOTAL_BYTES) problem = 'tTooMany';
+      else if (Date.now() < deadline) {
+        try {
+          const data = await ticketIO.download(attachment.url, {
+            maxBytes: SAVE_FILE_MAX_BYTES,
+            timeoutMs: Math.max(1, Math.min(DOWNLOAD_TIMEOUT_MS, deadline - Date.now())),
+          });
+          const { name, renamed } = savedFileName(index, rawName);
+          files.push({ name, data });
+          total += data.length;
+          notes.set(attachment.id, renamed ? tr(S, lang, 'tRenamed', { name, original }) : name);
+          continue;
+        } catch (err) {
+          if (err?.tooLarge) {
+            // Bigger than Discord said: its real size is unknown, only that it is over the limit.
+            problem = 'tTooLarge';
+            size = `> ${formatSize(SAVE_FILE_MAX_BYTES, lang)}`;
+          }
+          ctx.log.warn(`[tickets] Could not download "${original}" from ticket #${number}: ${err?.message ?? err}`);
+        }
+      }
+      notSaved++;
+      notes.set(attachment.id, tr(S, lang, problem, { name: original, size }));
+    }
+  }
+  return { notes, files, notSaved };
+}
+
+/** One message of the transcript: "[2026-12-01 13:45] tag: text [attachments: …]", or null if empty. */
+function transcriptLine(message, lang, notes) {
   const parts = [];
   if (message.content) parts.push(message.content);
   for (const embed of message.embeds) {
@@ -715,7 +926,8 @@ function transcriptLine(message, lang) {
     if (text) parts.push(`[${tr(S, lang, 'tEmbed')}: ${text}]`);
   }
   if (message.attachments.size) {
-    parts.push(`[${tr(S, lang, 'tAttachments')}: ${message.attachments.map((a) => a.url).join(' ')}]`);
+    const names = message.attachments.map((a) => notes.get(a.id) ?? oneLine(a.name || 'file', 100));
+    parts.push(`[${tr(S, lang, 'tAttachments')}: ${names.join(', ')}]`);
   }
   if (!parts.length) return null; // e.g. "pinned a message" system messages
   // Continuation lines are indented, so that every message still starts with its time.
@@ -723,11 +935,10 @@ function transcriptLine(message, lang) {
   return `[${utcStamp(message.createdTimestamp)}] ${message.author?.tag ?? '?'}: ${text}`;
 }
 
-function transcriptFile(ctx, guild, record, { owner, closer, lines, more }) {
+function transcriptText(ctx, guild, record, { owner, closer, lines, more }) {
   const lang = staffLang(ctx);
-  const number = pad(record.number);
-  const text = [
-    tr(S, lang, 'tTitle', { number, server: guild.name }),
+  return [
+    tr(S, lang, 'tTitle', { number: pad(record.number), server: guild.name }),
     tr(S, lang, 'tMember', { tag: owner?.tag ?? record.userId, id: record.userId }),
     tr(S, lang, 'tSubject', { subject: record.subject }),
     tr(S, lang, 'tOpened', { date: utcStamp(record.createdAt) }),
@@ -737,11 +948,92 @@ function transcriptFile(ctx, guild, record, { owner, closer, lines, more }) {
     ...lines,
     '',
   ].join('\n');
-  return new AttachmentBuilder(Buffer.from(text, 'utf8'), { name: `ticket-${number}.txt` });
+}
+
+/** The transcript as .txt files: 'ticket-0001.txt', or 'ticket-0001-part1.txt', '-part2.txt' … when it is bigger than one upload. */
+function transcriptFiles(text, number) {
+  const whole = Buffer.from(text, 'utf8');
+  if (whole.length <= UPLOAD_MAX_BYTES) return [{ name: `ticket-${number}.txt`, data: whole }];
+  const parts = [];
+  let lines = [];
+  let bytes = 0;
+  for (const line of text.split('\n')) {
+    const size = Buffer.byteLength(line, 'utf8') + 1;
+    if (lines.length && bytes + size > UPLOAD_MAX_BYTES) {
+      parts.push(lines.join('\n'));
+      lines = [];
+      bytes = 0;
+    }
+    lines.push(line);
+    bytes += size;
+  }
+  if (lines.length) parts.push(lines.join('\n'));
+  return parts.map((part, i) => ({ name: `ticket-${number}-part${i + 1}.txt`, data: Buffer.from(part, 'utf8') }));
+}
+
+/**
+ * Keep a copy of the transcript in data/transcripts/ ('ticket-0001_2026-12-01_13-45-12.txt', never
+ * overwriting an older one): it survives even if somebody deletes the ticket-log message. Never throws.
+ * @returns {Promise<string|null>} the file written
+ */
+async function saveTranscriptCopy(ctx, number, text) {
+  let dir = '?';
+  try {
+    dir = ticketIO.transcriptDir();
+    await fs.mkdir(dir, { recursive: true });
+    const stamp = new Date().toISOString().slice(0, 19).replace('T', '_').replace(/:/g, '-');
+    for (let n = 1; ; n++) {
+      const file = path.join(dir, `ticket-${number}_${stamp}${n > 1 ? `_${n}` : ''}.txt`);
+      try {
+        await fs.writeFile(file, text, { encoding: 'utf8', flag: 'wx' });
+        return file;
+      } catch (err) {
+        if (err.code !== 'EEXIST' || n >= 100) throw err;
+      }
+    }
+  } catch (err) {
+    ctx.log.warn(`[tickets] Could not save a copy of the transcript of ticket #${number} in ${dir}: ${err.message}`);
+    return null;
+  }
+}
+
+/** Files grouped into ticket-log messages: at most UPLOAD_MAX_FILES and UPLOAD_MAX_BYTES each, in order. */
+function packUploads(files) {
+  const batches = [];
+  let current = [];
+  let bytes = 0;
+  for (const file of files) {
+    if (current.length && (current.length >= UPLOAD_MAX_FILES || bytes + file.data.length > UPLOAD_MAX_BYTES)) {
+      batches.push(current);
+      current = [];
+      bytes = 0;
+    }
+    current.push(file);
+    bytes += file.data.length;
+  }
+  if (current.length) batches.push(current);
+  return batches;
+}
+
+/**
+ * Post the summary embed and the files to the ticket log: the first message carries the embed,
+ * the next ones "📎 Ticket #0001: files, part 2 of 3".
+ * @returns {Promise<boolean>} false if a message could not be posted (or there is no ticket-log channel)
+ */
+async function postToTicketLog(ctx, guild, number, embed, files) {
+  const batches = packUploads(files);
+  if (!batches.length) batches.push([]);
+  for (const [i, batch] of batches.entries()) {
+    const payload = { files: batch.map((f) => new AttachmentBuilder(f.data, { name: f.name })) };
+    if (i === 0) payload.embeds = [embed];
+    else payload.content = tr(S, staffLang(ctx), 'logFiles', { number, part: i + 1, parts: batches.length });
+    if (!(await sendLog(ctx, guild, 'ticketlog', payload))) return false;
+  }
+  return true;
 }
 
 /** Summary in the ticket log. `count` = messages in the transcript (null: no transcript). */
-function closedLogEmbed(ctx, record, { owner, closer, count, more }) {
+function closedLogEmbed(ctx, record, { owner, closer, count, more, saved, notSaved }) {
   const lang = staffLang(ctx);
   const embed = new EmbedBuilder()
     .setColor(CLOSED_COLOR)
@@ -757,17 +1049,25 @@ function closedLogEmbed(ctx, record, { owner, closer, count, more }) {
   const opened = Number.isFinite(record.createdAt)
     ? `${timestamp(record.createdAt, 'f')} (${timestamp(record.createdAt, 'R')})`
     : '—';
-  return embed.addFields(
+  embed.addFields(
     { name: tr(S, lang, 'fieldOpened'), value: opened, inline: true },
     { name: tr(S, lang, 'fieldMessages'), value: count === null ? '—' : `${count}${more ? '+' : ''}`, inline: true },
-    { name: tr(S, lang, 'fieldSubject'), value: fieldText(record.subject) },
   );
+  if (saved + notSaved > 0) {
+    embed.addFields({ name: tr(S, lang, 'fieldFiles'), value: tr(S, lang, 'filesSummary', { saved, notSaved }), inline: true });
+  }
+  return embed.addFields({ name: tr(S, lang, 'fieldSubject'), value: fieldText(record.subject) });
 }
 
 /** Delete a closed ticket's channel and forget the ticket. Never throws. */
 async function deleteTicketChannel(ctx, guild, channelId, reason) {
   const g = ctx.store.guild(guild.id);
   const channel = guild.channels.cache.get(channelId);
+  if (!channel && !guild.available) {
+    // Discord has not sent the server (outage): the channel is unknown, not gone. Keep the ticket.
+    closing.delete(channelId);
+    return;
+  }
   try {
     if (channel) await channel.delete(reason);
   } catch (err) {
@@ -787,34 +1087,45 @@ async function deleteTicketChannel(ctx, guild, channelId, reason) {
 }
 
 /**
- * Close a ticket: transcript + summary to the ticket log, a notice in the channel, the channel
- * deleted CLOSE_DELAY_MS later, and a DM to the author if someone else closed it.
- * The caller has marked the channel with beginClose().
+ * Close a ticket: transcript + files + summary to the ticket log (and the transcript to
+ * data/transcripts/), a notice in the channel, the channel deleted CLOSE_DELAY_MS later, and a DM
+ * to the author if someone else closed it. The caller has marked the channel with beginClose().
+ * When a transcript is due (tickets.transcriptLimit > 0) but cannot be posted to the ticket log,
+ * nothing is deleted: the ticket stays open, its channel says why, and false is returned.
  * @param {object} ctx
  * @param {import('discord.js').TextChannel} channel
  * @param {object} record g.tickets.open[channel.id]
  * @param {import('discord.js').User} closer
+ * @returns {Promise<boolean>} true if the ticket was closed
  */
 async function closeTicket(ctx, channel, record, closer) {
   const { guild } = channel;
   const number = pad(record.number);
+  const lang = staffLang(ctx);
   const owner = await ctx.client.users.fetch(record.userId).catch(() => null);
 
   const { transcriptLimit } = settings(ctx);
-  const files = [];
-  let count = null;
-  let more = false;
+  const uploads = [];
+  const summary = { owner, closer, count: null, more: false, saved: 0, notSaved: 0 };
   if (transcriptLimit > 0) {
     const history = await fetchHistory(channel, transcriptLimit);
-    const lines = history.messages.map((m) => transcriptLine(m, staffLang(ctx))).filter(Boolean);
-    files.push(transcriptFile(ctx, guild, record, { owner, closer, lines, more: history.more }));
-    count = lines.length;
-    more = history.more;
+    const attachments = await saveAttachments(ctx, history.messages, { lang, number });
+    const lines = history.messages.map((m) => transcriptLine(m, lang, attachments.notes)).filter(Boolean);
+    const text = transcriptText(ctx, guild, record, { owner, closer, lines, more: history.more });
+    await saveTranscriptCopy(ctx, number, text);
+    uploads.push(...transcriptFiles(text, number), ...attachments.files);
+    Object.assign(summary, { count: lines.length, more: history.more, saved: attachments.files.length, notSaved: attachments.notSaved });
   }
-  const logged = await sendLog(ctx, guild, 'ticketlog', {
-    embeds: [closedLogEmbed(ctx, record, { owner, closer, count, more })],
-    files,
-  });
+  const logged = await postToTicketLog(ctx, guild, number, closedLogEmbed(ctx, record, summary), uploads);
+  if (!logged && transcriptLimit > 0) {
+    // The conversation would be lost for good: keep the ticket and say why.
+    closing.delete(channel.id);
+    ctx.log.warn(`[tickets] Ticket #${number} in "${guild.name}" was NOT closed: its transcript could not be posted to the ticket log.`);
+    await channel
+      .send({ content: tr(S, record.lang, 'notClosed'), allowedMentions: NO_MENTIONS })
+      .catch((err) => ctx.log.warn(`[tickets] Could not post to ticket #${number}: ${err.message}`));
+    return false;
+  }
   if (!logged) {
     ctx.log.warn(`[tickets] Ticket #${number} in "${guild.name}" was closed, but nothing could be posted to the ticket log.`);
   }
@@ -826,7 +1137,7 @@ async function closeTicket(ctx, channel, record, closer) {
     })
     .catch((err) => ctx.log.warn(`[tickets] Could not announce the closing of ticket #${number}: ${err.message}`));
 
-  const reason = tr(S, staffLang(ctx), 'reasonClose', { number, tag: closer.tag });
+  const reason = tr(S, lang, 'reasonClose', { number, tag: closer.tag });
   setTimeout(() => {
     deleteTicketChannel(ctx, guild, channel.id, reason).catch((err) => ctx.log.error('[tickets] Delete failed:', err));
   }, CLOSE_DELAY_MS).unref();
@@ -837,6 +1148,38 @@ async function closeTicket(ctx, channel, record, closer) {
       allowedMentions: NO_MENTIONS,
     });
   }
+  return true;
+}
+
+/** Close the ticket now (the caller checked who may), answering `interaction` with the outcome. */
+async function closeNow(ctx, interaction, channel, record, lang, acknowledge) {
+  if (!beginClose(channel.id)) {
+    await acknowledge('alreadyClosing');
+    return;
+  }
+  try {
+    await acknowledge('closing');
+    if (!(await closeTicket(ctx, channel, record, interaction.user))) await answer(interaction, tr(S, lang, 'notClosed'));
+  } catch (err) {
+    closing.delete(channel.id); // let them try again
+    throw err;
+  }
+}
+
+/** The private "Close this ticket?" question with its confirmation button. */
+function closeConfirmation(ctx, lang, channelId) {
+  const confirm = new ButtonBuilder()
+    .setCustomId(`${PREFIX}:confirmclose:${channelId}`)
+    .setLabel(tr(S, lang, 'confirmButton'))
+    .setEmoji('🔒')
+    .setStyle(ButtonStyle.Danger);
+  const key = settings(ctx).transcriptLimit > 0 ? 'closeConfirm' : 'closeConfirmNoCopy';
+  return {
+    content: tr(S, lang, key, { size: formatSize(SAVE_FILE_MAX_BYTES, lang) }),
+    components: [new ActionRowBuilder().addComponents(confirm)],
+    flags: MessageFlags.Ephemeral,
+    allowedMentions: NO_MENTIONS,
+  };
 }
 
 /** 'ticket:close': ask for confirmation (privately). */
@@ -856,17 +1199,7 @@ async function onCloseButton(ctx, interaction) {
     await answer(interaction, tr(S, lang, 'alreadyClosing'));
     return;
   }
-  const confirm = new ButtonBuilder()
-    .setCustomId(`${PREFIX}:confirmclose:${channelId}`)
-    .setLabel(tr(S, lang, 'confirmButton'))
-    .setEmoji('🔒')
-    .setStyle(ButtonStyle.Danger);
-  await interaction.reply({
-    content: tr(S, lang, 'closeConfirm'),
-    components: [new ActionRowBuilder().addComponents(confirm)],
-    flags: MessageFlags.Ephemeral,
-    allowedMentions: NO_MENTIONS,
-  });
+  await interaction.reply(closeConfirmation(ctx, lang, channelId));
 }
 
 /** 'ticket:confirmclose:<channelId>' (button of the private confirmation): close the ticket. */
@@ -890,17 +1223,7 @@ async function onConfirmClose(ctx, interaction, channelId) {
     await replaceWith('notOwnerOrStaff');
     return;
   }
-  if (!beginClose(channelId)) {
-    await replaceWith('alreadyClosing');
-    return;
-  }
-  try {
-    await replaceWith('closing');
-    await closeTicket(ctx, channel, record, interaction.user);
-  } catch (err) {
-    closing.delete(channelId); // let them try again
-    throw err;
-  }
+  await closeNow(ctx, interaction, channel, record, lang, replaceWith);
 }
 
 // ----------------------------------------------------------------------------- /ticket
@@ -981,22 +1304,20 @@ async function onTicketCommand(ctx, interaction) {
   }
 
   if (sub === 'close') {
-    // No confirmation: typing the command is deliberate enough.
     if (!canClose(ctx, member, record)) {
       await answer(interaction, tr(S, lang, 'notOwnerOrStaff'));
       return;
     }
-    if (!beginClose(channelId)) {
+    if (closing.has(channelId)) {
       await answer(interaction, tr(S, lang, 'alreadyClosing'));
       return;
     }
-    try {
-      await answer(interaction, tr(S, lang, 'closing'));
-      await closeTicket(ctx, channel, record, interaction.user);
-    } catch (err) {
-      closing.delete(channelId);
-      throw err;
+    // The staff close at once; the author confirms first, as with the button.
+    if (!ctx.isStaff(member)) {
+      await interaction.reply(closeConfirmation(ctx, lang, channelId));
+      return;
     }
+    await closeNow(ctx, interaction, channel, record, lang, (key) => answer(interaction, tr(S, lang, key)));
     return;
   }
 
@@ -1097,6 +1418,9 @@ export default {
   },
 
   onReady(ctx, guild) {
+    // Discord has not sent the server yet (outage): its channels are not loaded, so every ticket
+    // would look deleted. src/bot.js calls onReady again once the server is available.
+    if (!guild.available) return;
     // Ticket channels deleted while the bot was offline.
     const open = ctx.store.guild(guild.id).tickets.open;
     const stale = Object.keys(open).filter((id) => !guild.channels.cache.has(id));
@@ -1108,6 +1432,8 @@ export default {
   },
 
   async sync(ctx, guild) {
+    // Without the server's channels (Discord outage) every panel channel would look deleted.
+    if (!guild.available) return;
     await serialized(guild.id, () => syncPanels(ctx, guild));
   },
 };

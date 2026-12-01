@@ -96,12 +96,17 @@ export const S = {
 
     // ---- /purge
     purgeBadChannel: "❌ Messages can't be purged here.",
+    purgeLogChannel:
+      "❌ /purge can't be used in the log channels (mod-log, server-log, ticket-log): they are the record of " +
+      'what happens on the server.',
     purged: (v) => `🧹 Deleted ${pluralEn(v.count, 'message', 'messages')}. Case #{case}`,
     purgeNothing: 'ℹ️ No messages to delete were found.',
     purgeTooOld: (v) =>
       `${pluralEn(v.count, 'message is', 'messages are')} older than 14 days: ` +
       'Discord does not allow deleting those in bulk.',
     purgePinned: (v) => `${pluralEn(v.count, 'pinned message was', 'pinned messages were')} kept.`,
+    purgeKept: (v) =>
+      `${pluralEn(v.count, 'bot post (a panel or an info post) was', 'bot posts (panels or info posts) were')} kept.`,
     purgeDetails: (v) => `Deleted ${pluralEn(v.count, 'message', 'messages')}`,
     purgeFromUser: 'only from {user}',
     purgeContaining: 'only containing {text}',
@@ -121,13 +126,19 @@ export const S = {
     unlocked: '🔓 {channel} is unlocked. Case #{case}',
     notLocked: 'ℹ️ {channel} is not locked.',
     readonlyChannel: 'ℹ️ {channel} is read-only by design (see config/layout.js), so there is nothing to unlock.',
+    lockReadonly:
+      'ℹ️ {channel} is read-only by design (see config/layout.js): only the bot and admins post there, so there ' +
+      'is nothing to lock.',
+    lockNothing: "ℹ️ Members already can't write in {channel}, so there is nothing to lock.",
+    notLockedByBot:
+      'ℹ️ {channel} was not locked with /lock, so /unlock leaves it as it is. Its permissions can be changed in ' +
+      'the channel settings.',
     noticeLocked: '🔒 This channel has been locked by the moderators.',
     noticeUnlocked: '🔓 This channel is open again.',
     noticeReason: 'Reason: {reason}',
 
     // ---- /say
     sayBadChannel: "❌ I can't post in that channel.",
-    sayNoAccess: "❌ You can't see that channel.",
     sayEmpty: '❌ The message is empty.',
     saySent: '✅ Posted in {channel}: {url}',
 
@@ -251,12 +262,17 @@ export const S = {
 
     // ---- /purge
     purgeBadChannel: '❌ Здесь нельзя удалять сообщения.',
+    purgeLogChannel:
+      '❌ В каналах логов (мод-лог, сервер-лог, тикет-лог) нельзя использовать /purge: в них хранится история ' +
+      'того, что происходит на сервере.',
     purged: (v) => `🧹 Удалено ${pluralRu(v.count, 'сообщение', 'сообщения', 'сообщений')}. Случай #{case}`,
     purgeNothing: 'ℹ️ Сообщений для удаления не найдено.',
     purgeTooOld: (v) =>
       `Старше 14 дней: ${pluralRu(v.count, 'сообщение', 'сообщения', 'сообщений')} — ` +
       'их Discord не даёт удалять массово.',
     purgePinned: (v) => `Закреплённые не тронуты: ${pluralRu(v.count, 'сообщение', 'сообщения', 'сообщений')}.`,
+    purgeKept: (v) =>
+      `Посты бота (панели и инфо-посты) не тронуты: ${pluralRu(v.count, 'сообщение', 'сообщения', 'сообщений')}.`,
     purgeDetails: (v) => `Удалено ${pluralRu(v.count, 'сообщение', 'сообщения', 'сообщений')}`,
     purgeFromUser: 'только от {user}',
     purgeContaining: 'только с текстом {text}',
@@ -277,13 +293,19 @@ export const S = {
     notLocked: 'ℹ️ Канал {channel} не закрыт.',
     readonlyChannel:
       'ℹ️ Канал {channel} задуман только для чтения (так задано в config/layout.js), открывать здесь нечего.',
+    lockReadonly:
+      'ℹ️ Канал {channel} задуман только для чтения (так задано в config/layout.js): там пишут только бот и ' +
+      'администраторы, закрывать нечего.',
+    lockNothing: 'ℹ️ Участники и так не могут писать в канале {channel}, закрывать нечего.',
+    notLockedByBot:
+      'ℹ️ Канал {channel} закрыт не командой /lock, поэтому /unlock его не трогает. Права канала можно изменить ' +
+      'в его настройках.',
     noticeLocked: '🔒 Канал временно закрыт модераторами.',
     noticeUnlocked: '🔓 Канал снова открыт.',
     noticeReason: 'Причина: {reason}',
 
     // ---- /say
     sayBadChannel: '❌ В этот канал я не могу отправить сообщение.',
-    sayNoAccess: '❌ У вас нет доступа к этому каналу.',
     sayEmpty: '❌ Сообщение пустое.',
     saySent: '✅ Отправлено в {channel}: {url}',
 
@@ -308,7 +330,7 @@ export const S = {
     uiNotMuted: 'Нет',
     uiRoles: 'Роли ({count})',
     uiNoRoles: 'Нет ролей',
-    uiNotMember: 'Не состоит на этом сервере.',
+    uiNotMember: 'Нет на этом сервере.',
     uiWarnings: 'Активные предупреждения',
     uiCases: 'Случаи модерации',
 

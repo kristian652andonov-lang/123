@@ -80,7 +80,10 @@ export const COMMANDS = [
       ).setMaxLength(32),
     )
     .addIntegerOption(
-      deleteMessagesOption('Also delete their messages from this period', 'Также удалить их сообщения за этот период'),
+      deleteMessagesOption(
+        'Also delete their messages from this period',
+        'Также удалить сообщения пользователя за этот период',
+      ),
     ),
 
   command('unban', PermissionFlagsBits.BanMembers, 'Lift a ban', 'Снять бан с пользователя')
@@ -111,7 +114,7 @@ export const COMMANDS = [
     .addIntegerOption(
       deleteMessagesOption(
         'Delete their messages from this period (default: 24 hours)',
-        'Удалить их сообщения за этот период (по умолчанию — 24 часа)',
+        'Удалить сообщения пользователя за этот период (по умолчанию — 24 часа)',
       ),
     ),
 
@@ -269,7 +272,8 @@ export const COMMANDS = [
 
   command('serverinfo', null, 'Show information about the server', 'Показать информацию о сервере'),
 
-  command('say', PermissionFlagsBits.ManageGuild, 'Post a message as the bot', 'Отправить сообщение от имени бота')
+  // Admins only (like /wipe): the bot can post anywhere, read-only channels included.
+  command('say', PermissionFlagsBits.Administrator, 'Post a message as the bot', 'Отправить сообщение от имени бота')
     .addStringOption((option) =>
       describe(
         option.setName('message'),

@@ -1,7 +1,7 @@
 /**
  * /setup — builds (or repairs) the whole server from config/layout.js + config/config.js:
  *
- *   1. roles (Admin, Moderator, one per language)      6. clean-up of channels that are not in the layout
+ *   1. roles (Admin, Moderator, one per language)      6. channels that are not in the layout (see below)
  *   2. categories + text/voice channels                 7. server settings (join messages, notifications, icon)
  *   3. Community mode                                   8. permanent invite to the language channel
  *   4. announcement / forum / stage channels            9. custom emojis from assets/emojis/
@@ -11,8 +11,16 @@
  * when it differs from the plan, so running /setup again changes nothing if nothing changed.
  * Safe: channels are always created / edited together with their permission overwrites, so even if
  * /setup stops halfway, a new member never sees more of the layout than the language channel.
+ * Nothing is deleted without asking: /setup warns about the channels and categories that are not in
+ * the layout, and with clean:true its report lists them with a "Delete" button (customId
+ * 'setup:clean:<token>', valid 10 minutes, once, for the admin who ran it) — only that list is deleted.
+ * A channel locked with /lock (g.meta.locks) stays locked: its overwrites are the plan's plus the lock.
  */
+import crypto from 'node:crypto';
 import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   ChannelType,
   EmbedBuilder,
   GuildDefaultMessageNotifications,
@@ -25,12 +33,22 @@ import {
   OverwriteType,
   PermissionFlagsBits,
   RESTJSONErrorCodes,
+  RateLimitError,
   SlashCommandBuilder,
 } from 'discord.js';
 import { COMMON, LANGS, tr } from '../core/i18n.js';
 import { TEXT_LIKE, TYPE_FALLBACK, normalizeChannelName } from '../core/layout.js';
 import { fileHash, listEmojiAssets, resolveAsset } from '../core/assets.js';
 import { discordCode, parseColor, truncate } from '../core/util.js';
+
+/** Russian noun form for a number: 1 канал, 2 канала, 5 каналов. */
+function ruPlural(n, one, few, many) {
+  const n10 = n % 10;
+  const n100 = n % 100;
+  if (n10 === 1 && n100 !== 11) return one;
+  if (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) return few;
+  return many;
+}
 
 const S = {
   en: {
@@ -47,7 +65,6 @@ const S = {
     step_community: 'Community mode',
     step_communityChannels: 'Announcement, forum and stage channels',
     step_positions: 'Channel order',
-    step_clean: 'Deleting channels that are not in the layout',
     step_leftovers: 'Looking for channels that are not in the layout',
     step_settings: 'Server settings',
     step_invite: 'Invite link',
@@ -70,7 +87,18 @@ const S = {
     r_invite: '**Invite link:** {invite}',
     r_none: 'none',
     r_emojis: '**Emojis uploaded:** {count}',
+    r_emojisReplaced: '**Emojis replaced (new picture):** {list}',
     r_selfDelete: '🕐 This channel is not part of the layout and will be deleted in 1 minute.',
+    r_locks: '🔒 Kept the /lock of {list}: members still cannot write there. /unlock lifts it.',
+    r_cleanTitle: '🗑️ To delete after confirmation ({count})',
+    r_cleanAsk:
+      '🗑️ **{count}** channel(s) and categories below are not in `config/layout.js`. Press **{button}** to delete ' +
+      'them for good, with all their messages, or **{cancel}** to keep them. Tickets and temporary voice channels ' +
+      'are never deleted. The buttons work for 10 minutes.',
+    r_cleanNothing: '🧹 Clean-up: nothing to delete — every channel and category is in config/layout.js.',
+    r_wholeCategory: '(whole category)',
+    r_noCategory: 'no category',
+    r_plusMore: '+{count} more',
     r_warnings: '⚠️ Warnings ({count})',
     r_more: '…and {count} more (see the bot console).',
     r_next: '👉 Next steps',
@@ -78,6 +106,17 @@ const S = {
     r_next2: '2. Give yourself and your staff the {admin} / {moderator} roles.',
     r_next3: '3. Test with a second account: a new member must see only {gate}.',
     r_by: 'Run by {user}',
+    b_delete: ({ count }) => `Delete ${count} channel${count === 1 ? '' : 's'}`,
+    b_cancel: 'Cancel',
+    c_expired: '⌛ These buttons have expired. Run `/setup clean:true` again to get a fresh list.',
+    c_notYours: '❌ Only the admin who ran `/setup` can use these buttons.',
+    c_cancelled: '✖ Clean-up cancelled — nothing was deleted.',
+    c_deleting: '⏳ Deleting the channels and categories ({count})…',
+    c_done: '🗑️ Deleted ({count}): {list}',
+    c_none: '🗑️ Nothing was deleted.',
+    c_kept: 'Not deleted, because they are now part of the layout, a ticket or a temporary voice channel: {list}',
+    c_log: '🧹 `/setup clean:true` confirmed by {user}.',
+    e_rateLimited: 'Discord rate limit, try again in {minutes} min',
     w_step: 'The step "{step}" failed: {error}',
     w_roleLocked:
       'The role @{role} is above my highest role, so I cannot change or move it. Drag my role above it (Server Settings → Roles).',
@@ -89,20 +128,37 @@ const S = {
     w_createChannel: 'Could not create the channel "{name}": {error}',
     w_noParent: 'Skipped the channels of the category "{name}" because the category could not be created.',
     w_edit: 'Could not update {channel}: {error}',
+    w_renameLater:
+      '{channel}: name/topic not changed yet — Discord allows only 2 such changes per channel every 10 minutes. ' +
+      'Run /setup again in {minutes} min.',
     w_type:
       '{channel} is {actual}, but the layout needs {wanted}. Delete it and run /setup again to recreate it (its messages will be lost).',
     w_convert: 'Could not turn {channel} into {wanted}: {error}',
     w_communityChannels: 'Could not turn on Community mode: the rules channel or the staff updates channel is missing.',
     w_community:
-      'Could not turn on Community mode ({error}). Announcement, forum and stage channels were created as normal text and voice ' +
-      'channels. Turn it on in Server Settings → Enable Community, then run /setup again.',
+      'Could not turn on Community mode ({error}). Announcement and forum channels were created as text channels, stage ' +
+      'channels as voice channels. Turn Community on in Server Settings → Enable Community, then run /setup again: ' +
+      'announcement channels are converted automatically, but a forum or stage cannot be — delete those stand-ins ' +
+      '(their messages are lost) and run /setup once more.',
     w_communityRefused: 'Discord did not turn it on',
     w_communityRepoint: 'Could not move the Community rules / updates channel to the new channels: {error}',
     w_positions: 'Could not sort the channels: {error}',
     w_leftovers:
-      'New members can still see {count} channel(s) that are not in the layout: {list}. ' +
-      'Run `/setup clean:true` to delete them, or hide them from @everyone.',
+      'New members can still see {count} channel(s) that are not in the layout: {list}. Hide them from @everyone or ' +
+      'delete them — by hand, or with `/setup clean:true`, which deletes EVERY channel and category that is not in ' +
+      'config/layout.js (it shows the list and asks first).',
+    w_leftoversMembers:
+      'Members who picked a language (or moderators) can still see {count} channel(s) that are not in the layout, so ' +
+      'the bot no longer manages them: {list}. Delete or hide them if they are no longer needed.',
+    w_cleanPreview:
+      '{count} channel(s) and categories are not in config/layout.js: {list}. `/setup clean:true` would delete all of ' +
+      'them, hidden ones too (it shows the list and asks first).',
+    w_foreignView:
+      '{who} still has access to {list}: these existing channels were taken over by name, and /setup keeps the ' +
+      'permissions of roles and members it does not manage. If that is not intended (e.g. an old language role), ' +
+      'remove those permissions in the channel settings — otherwise they bypass the language choice.',
     w_cleanCommunity: '{channel} was not deleted: Discord needs it as the Community rules or updates channel.',
+    w_cleanRequired: '{channel} is not in the clean-up list: Discord needs it as the Community rules or updates channel.',
     w_cleanSkipped:
       'Nothing was deleted: the clean-up was skipped because the channels could not be fully checked. Run /setup clean:true again.',
     w_delete: 'Could not delete {channel}: {error}',
@@ -113,7 +169,11 @@ const S = {
     w_invite: 'Could not create the invite link: {error}',
     w_emojiTooBig: 'The emoji :{name}: was not uploaded: the file is bigger than 256 KB.',
     w_emojiLimit: 'There are no free emoji slots left, so these were not uploaded: {list}',
-    w_emoji: 'Could not upload the emoji :{name}: {error}',
+    w_emoji: 'Could not upload the emoji :{name}: — {error}',
+    w_emojiReplace: 'Could not replace the emoji :{name}: with its new picture — {error}',
+    w_emojiOldDelete:
+      'The new picture of :{name}: was uploaded, but the old emoji could not be deleted — {error}. ' +
+      'Delete it in Server Settings → Emoji.',
     w_sync: 'Posting messages failed: {error}',
   },
   ru: {
@@ -130,7 +190,6 @@ const S = {
     step_community: 'Режим сообщества',
     step_communityChannels: 'Каналы объявлений, форум и трибуна',
     step_positions: 'Порядок каналов',
-    step_clean: 'Удаление каналов, которых нет в макете',
     step_leftovers: 'Поиск каналов, которых нет в макете',
     step_settings: 'Настройки сервера',
     step_invite: 'Ссылка-приглашение',
@@ -153,7 +212,19 @@ const S = {
     r_invite: '**Ссылка-приглашение:** {invite}',
     r_none: 'нет',
     r_emojis: '**Загружено эмодзи:** {count}',
+    r_emojisReplaced: '**Заменены эмодзи (новая картинка):** {list}',
     r_selfDelete: '🕐 Этого канала нет в макете, поэтому через минуту он будет удалён.',
+    r_locks:
+      '🔒 Блокировка /lock сохранена: {list} — участники по-прежнему не могут там писать. Снять её можно командой /unlock.',
+    r_cleanTitle: '🗑️ Будет удалено после подтверждения ({count})',
+    r_cleanAsk:
+      '🗑️ Каналов и категорий, которых нет в `config/layout.js`: **{count}** (список ниже). Нажмите **{button}**, ' +
+      'чтобы удалить их навсегда вместе со всеми сообщениями, или **{cancel}**, чтобы оставить. Тикеты и временные ' +
+      'голосовые каналы не удаляются никогда. Кнопки действуют 10 минут.',
+    r_cleanNothing: '🧹 Очистка: удалять нечего — все каналы и категории есть в config/layout.js.',
+    r_wholeCategory: '(вся категория)',
+    r_noCategory: 'без категории',
+    r_plusMore: 'и ещё {count}',
     r_warnings: '⚠️ Предупреждения ({count})',
     r_more: '…и ещё {count} (подробности — в консоли бота).',
     r_next: '👉 Что дальше',
@@ -162,6 +233,17 @@ const S = {
     r_next2: '2. Выдайте себе и своей команде роли {admin} / {moderator}.',
     r_next3: '3. Проверьте всё со второго аккаунта: новый участник должен видеть только канал {gate}.',
     r_by: 'Запущено пользователем {user}',
+    b_delete: ({ count }) => `Удалить ${count} ${ruPlural(count, 'канал', 'канала', 'каналов')}`,
+    b_cancel: 'Отмена',
+    c_expired: '⌛ Кнопки больше не действуют. Запустите `/setup clean:true` ещё раз, чтобы получить свежий список.',
+    c_notYours: '❌ Эти кнопки может нажать только администратор, который запускал `/setup`.',
+    c_cancelled: '✖ Очистка отменена — ничего не удалено.',
+    c_deleting: '⏳ Удаляю каналы и категории ({count})…',
+    c_done: '🗑️ Удалено ({count}): {list}',
+    c_none: '🗑️ Ничего не удалено.',
+    c_kept: 'Не удалены, потому что теперь это каналы макета, тикеты или временные голосовые каналы: {list}',
+    c_log: '🧹 Очистку `/setup clean:true` подтвердил пользователь {user}.',
+    e_rateLimited: 'Discord временно ограничил запросы — повторите через {minutes} мин.',
     w_step: 'Шаг «{step}» не выполнен: {error}',
     w_roleLocked:
       'Роль @{role} стоит выше моей самой высокой роли, поэтому я не могу её изменить или переместить. ' +
@@ -174,21 +256,38 @@ const S = {
     w_createChannel: 'Не удалось создать канал «{name}»: {error}',
     w_noParent: 'Каналы категории «{name}» пропущены: саму категорию создать не удалось.',
     w_edit: 'Не удалось обновить {channel}: {error}',
+    w_renameLater:
+      '{channel}: название или описание пока не изменено — Discord разрешает менять их у одного канала только 2 раза ' +
+      'за 10 минут. Запустите /setup ещё раз через {minutes} мин.',
     w_type:
       '{channel} — это {actual}, а по макету здесь нужен другой тип: {wanted}. Удалите этот канал и снова запустите /setup, ' +
       'чтобы он был создан заново (сообщения в нём пропадут).',
     w_convert: 'Не удалось превратить {channel} в {wanted}: {error}',
     w_communityChannels: 'Не удалось включить режим сообщества: нет канала правил или канала обновлений для команды.',
     w_community:
-      'Не удалось включить режим сообщества ({error}). Каналы объявлений, форум и трибуна созданы как обычные текстовые ' +
-      'и голосовые каналы. Включите сообщество вручную (Настройки сервера → Включить сообщество) и снова запустите /setup.',
+      'Не удалось включить режим сообщества ({error}). Каналы объявлений и форумы созданы как обычные текстовые каналы, ' +
+      'трибуны — как голосовые. Включите сообщество (Настройки сервера → Включить сообщество) и снова запустите /setup: ' +
+      'каналы объявлений станут настоящими автоматически, а форум и трибуну так не превратить — удалите эти временные ' +
+      'каналы (сообщения в них пропадут) и запустите /setup ещё раз.',
     w_communityRefused: 'Discord его не включил',
     w_communityRepoint: 'Не удалось перенести канал правил или обновлений сообщества на новые каналы: {error}',
     w_positions: 'Не удалось упорядочить каналы: {error}',
     w_leftovers:
-      'Новые участники всё ещё видят каналы, которых нет в макете ({count}): {list}. ' +
-      'Запустите `/setup clean:true`, чтобы удалить их, или скройте их от @everyone.',
+      'Новые участники всё ещё видят каналы, которых нет в макете ({count}): {list}. Скройте их от @everyone или ' +
+      'удалите — вручную или через `/setup clean:true`. Учтите: clean удаляет ВСЕ каналы и категории, которых нет ' +
+      'в config/layout.js (сначала он покажет список и попросит подтверждение).',
+    w_leftoversMembers:
+      'Участники, выбравшие язык (или модераторы), всё ещё видят каналы, которых нет в макете, — бот ими больше ' +
+      'не управляет ({count}): {list}. Удалите или скройте их, если они больше не нужны.',
+    w_cleanPreview:
+      'Каналы и категории, которых нет в config/layout.js ({count}): {list}. `/setup clean:true` удалил бы их все, ' +
+      'включая скрытые (сначала он покажет список и попросит подтверждение).',
+    w_foreignView:
+      'У {who} по-прежнему есть доступ к {list}: эти существующие каналы найдены по названию, а права ролей и ' +
+      'участников, которыми бот не управляет, /setup не трогает. Если так не задумано (например, это старая языковая ' +
+      'роль), уберите эти права в настройках каналов — иначе они обходят выбор языка.',
     w_cleanCommunity: '{channel} не удалён: Discord использует его как канал правил или обновлений сообщества.',
+    w_cleanRequired: '{channel} нет в списке на удаление: Discord использует его как канал правил или обновлений сообщества.',
     w_cleanSkipped:
       'Ничего не удалено: очистка пропущена, потому что не удалось полностью проверить каналы. Запустите /setup clean:true ещё раз.',
     w_delete: 'Не удалось удалить {channel}: {error}',
@@ -197,9 +296,13 @@ const S = {
     w_icon: 'Не удалось установить значок сервера: {error}',
     w_inviteNoGate: 'Ссылка-приглашение не создана: нет канала выбора языка.',
     w_invite: 'Не удалось создать ссылку-приглашение: {error}',
-    w_emojiTooBig: 'Эмодзи :{name}: не загружен: файл больше 256 КБ.',
+    w_emojiTooBig: 'Эмодзи :{name}: не загружено: файл больше 256 КБ.',
     w_emojiLimit: 'Закончились свободные слоты для эмодзи, поэтому не загружены: {list}',
-    w_emoji: 'Не удалось загрузить эмодзи :{name}: {error}',
+    w_emoji: 'Не удалось загрузить эмодзи :{name}: — {error}',
+    w_emojiReplace: 'Не удалось заменить эмодзи :{name}: новой картинкой — {error}',
+    w_emojiOldDelete:
+      'Новая картинка эмодзи :{name}: загружена, но старое эмодзи удалить не удалось — {error}. ' +
+      'Удалите его вручную: Настройки сервера → Эмодзи.',
     w_sync: 'Не удалось опубликовать сообщения: {error}',
   },
 };
@@ -209,8 +312,16 @@ const S = {
 const STEPS = ['roles', 'channels', 'community', 'communityChannels', 'positions', 'clean', 'settings', 'invite', 'emojis', 'messages'];
 const PROGRESS_INTERVAL_MS = 1500;
 const SELF_DELETE_MS = 60_000;
+/** How long the "Delete" / "Cancel" buttons of a clean:true report stay valid. */
+const CLEAN_TTL_MS = 10 * 60 * 1000;
 const EMOJI_MAX_BYTES = 256 * 1024;
 const WARN_COLOR = 0xffb300;
+/** What /lock takes away from @everyone (moderation/channels.js). /setup keeps it while the lock lasts. */
+const LOCK_BITS =
+  PermissionFlagsBits.SendMessages |
+  PermissionFlagsBits.SendMessagesInThreads |
+  PermissionFlagsBits.CreatePublicThreads |
+  PermissionFlagsBits.CreatePrivateThreads;
 
 /** Layout channel type → Discord channel type. */
 const DISCORD_TYPE = {
@@ -239,23 +350,42 @@ const CONVERTIBLE = new Set([ChannelType.GuildText, ChannelType.GuildAnnouncemen
 const RULES_KEYS = [...LANGS.map((lang) => `${lang}.rules`), 'gate.language'];
 const UPDATES_KEYS = ['staff.updates', 'staff.modlog'];
 
-/** Guilds with a /setup in progress: two runs at once would create everything twice. */
+/** Guilds with a /setup (or a confirmed clean-up) in progress: two runs at once would create everything twice. */
 const running = new Set();
+/** clean:true lists waiting for "Delete" / "Cancel": token → { guildId, userId, ids, createdAt }. */
+const pendingCleans = new Map();
 /** The bot avatar is checked once per process. */
 let avatarChecked = false;
 
 // ----------------------------------------------------------------------------- small helpers
 
-const errText = (err) => truncate(err?.message ?? String(err), 200);
+/** Minutes until Discord accepts the request again (RateLimitError.retryAfter is in ms). */
+function retryMinutes(err) {
+  const ms = Number(err?.retryAfter) || Number(err?.timeToReset) || 10 * 60_000;
+  return Math.max(1, Math.ceil(ms / 60_000));
+}
 
-/** How a channel appears in warnings: #text, 🔊 voice, or just the name for a category. */
+/**
+ * Short error text for warnings. A RateLimitError (Discord's per-channel rename limit and other long
+ * waits, see the client's rest options in src/bot.js) has no message: it becomes "try again in N min",
+ * translated when the warning is rendered.
+ */
+function errText(err) {
+  if (err instanceof RateLimitError) return (lang) => tr(S, lang, 'e_rateLimited', { minutes: retryMinutes(err) });
+  return truncate(err?.message || err?.name || String(err), 200);
+}
+
+/** A value that may depend on the language (see run.warn). */
+const inLang = (value, lang) => (typeof value === 'function' ? value(lang) : value);
+
+/** How a channel appears in warnings: #text, 🔊 voice, 📁 category. */
 function label(ch) {
-  if (ch.type === ChannelType.GuildCategory) return ch.name;
+  if (ch.type === ChannelType.GuildCategory) return `📁 ${ch.name}`;
   return VOICE_GROUP.has(ch.type) ? `🔊 ${ch.name}` : `#${ch.name}`;
 }
 
-/** Progress label of a step (the clean step only looks for leftovers unless clean:true). */
-const stepLabel = (step, clean) => (step === 'clean' && !clean ? 'step_leftovers' : `step_${step}`);
+/** Progress label of a step (the clean step only looks for leftovers: deleting needs a confirmation). */
+const stepLabel = (step) => (step === 'clean' ? 'step_leftovers' : `step_${step}`);
 
 /** A warning variable that is translated when the warning is rendered. */
 const typeVar = (type) => (lang) => tr(S, lang, `type_${TYPE_KEY.get(type) ?? 'other'}`);
@@ -291,9 +421,36 @@ function byPosition(a, b) {
   return a.rawPosition - b.rawPosition || (BigInt(a.id) < BigInt(b.id) ? -1 : 1);
 }
 
-function listNames(channels, max = 10) {
-  const names = channels.map(label);
-  return names.length > max ? `${names.slice(0, max).join(', ')}, …` : names.join(', ');
+/** Channels first, then the (by then empty) categories; each in Discord's order. */
+function deletionOrder(a, b) {
+  return Number(a.type === ChannelType.GuildCategory) - Number(b.type === ChannelType.GuildCategory) || byPosition(a, b);
+}
+
+/** 'a, b, c' cut to about `budget` characters; what does not fit is summed up as "+N more". */
+function joinNames(names, lang, budget = 300) {
+  const shown = [];
+  let used = 0;
+  for (const name of names) {
+    const cost = name.length + (shown.length ? 2 : 0);
+    if (shown.length && used + cost > budget) break;
+    shown.push(name);
+    used += cost;
+  }
+  const rest = names.length - shown.length;
+  return rest ? `${shown.join(', ')} ${tr(S, lang, 'r_plusMore', { count: rest })}` : shown.join(', ');
+}
+
+/** Channel labels as a warning variable ("+N more" is translated when the warning is rendered). */
+const namesVar = (channels, budget) => (lang) => joinNames(channels.map(label), lang, budget);
+
+/** Whether a member with only @everyone and `role` can see the channel (Discord's overwrite algorithm). */
+function canView(ch, everyone, role) {
+  const base = everyone.permissions.bitfield | role.permissions.bitfield;
+  if (base & PermissionFlagsBits.Administrator) return true;
+  const apply = (bits, o) => (o ? (bits & ~o.deny.bitfield) | o.allow.bitfield : bits);
+  let bits = apply(base, ch.permissionOverwrites.cache.get(everyone.id));
+  if (role.id !== everyone.id) bits = apply(bits, ch.permissionOverwrites.cache.get(role.id));
+  return (bits & PermissionFlagsBits.ViewChannel) !== 0n;
 }
 
 // ----------------------------------------------------------------------------- progress
@@ -303,7 +460,7 @@ function listNames(channels, max = 10) {
  * A step that starts too soon after the last edit is shown once the interval has passed, so the
  * line always ends up showing the current step. Edits are chained so they never overtake the report.
  */
-function createProgress(interaction, lang, clean) {
+function createProgress(interaction, lang) {
   let lastAt = 0;
   let timer = null;
   let latest = null;
@@ -321,7 +478,7 @@ function createProgress(interaction, lang, clean) {
 
   return {
     update(step) {
-      const name = tr(S, lang, stepLabel(step, clean));
+      const name = tr(S, lang, stepLabel(step));
       latest = tr(S, lang, 'progress', { step: STEPS.indexOf(step) + 1, total: STEPS.length, label: name });
       const wait = lastAt + PROGRESS_INTERVAL_MS - Date.now();
       if (wait <= 0) flush();
@@ -348,12 +505,11 @@ function createRun(ctx, interaction, lang, clean) {
     ctx,
     guild,
     clean,
+    userId: interaction.user.id,
     g: ctx.store.guild(guild.id),
     reason: truncate(tr(S, lang, 'audit', { user: interaction.user.tag }), 512),
-    // If the command was used in a thread, its parent channel is the one that would be deleted.
-    commandChannelId: interaction.channel?.isThread() ? interaction.channel.parentId : interaction.channelId,
     hasCommunity: guild.features.includes(GuildFeature.Community),
-    progress: createProgress(interaction, lang, clean),
+    progress: createProgress(interaction, lang),
     /** Overwrite target ('everyone' | role key) → role id. */
     roleIds: {},
     /** @everyone + the roles /setup manages: their overwrites follow the plan exactly. */
@@ -363,23 +519,28 @@ function createRun(ctx, interaction, lang, clean) {
     /** Stored id → 'category:<key>' | 'channel:<key>' (so name matching never steals another key's channel). */
     reserved: new Map(),
     skippedCategories: new Set(),
-    /** Channel passes (A and B) that ran to the end; clean-up needs both. */
+    /** Channel passes (A and B) that ran to the end; the clean-up needs both. */
     passesDone: 0,
     created: new Set(),
     updated: new Set(),
     rolesCreated: 0,
     rolesUpdated: new Set(),
-    deleted: 0,
     emojis: 0,
-    /** Channel the command was used in, deleted ~60 s after the report (clean only). */
-    deleteLater: null,
+    /** Emojis uploaded again because their file changed. */
+    emojisReplaced: [],
+    /** Layout channels locked with /lock whose lock was kept. */
+    locksKept: [],
+    /** Channels adopted by name that other roles/members can see: overwrite id → { type, channels }. */
+    foreignViewers: new Map(),
+    /** clean:true: the channels and categories offered for deletion, and the token of their buttons. */
+    cleanList: null,
+    cleanToken: null,
     aborted: null,
     notes: [],
     /** Each warning is a function lang → text, so the report can be shown in any language. */
     warnings,
     warn(key, vars = {}) {
-      const render = (l) =>
-        tr(S, l, key, Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, typeof v === 'function' ? v(l) : v])));
+      const render = (l) => tr(S, l, key, Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, inLang(v, l)])));
       warnings.push(render);
       ctx.log.warn(`[setup] ${guild.name}: ${render('en')}`);
     },
@@ -397,7 +558,7 @@ async function step(run, name, fn) {
     await fn();
   } catch (err) {
     run.ctx.log.error(`[setup] Step "${name}" failed in ${run.guild.name}:`, err);
-    run.warn('w_step', { step: (l) => tr(S, l, stepLabel(name, run.clean)), error: errText(err) });
+    run.warn('w_step', { step: (l) => tr(S, l, stepLabel(name)), error: errText(err) });
   }
   run.ctx.store.save();
 }
@@ -553,15 +714,52 @@ function reservedIds(run) {
   return reserved;
 }
 
+/** True while the channel is locked with /lock. The moderation module owns the record; only its key counts here. */
+function isLocked(run, ch) {
+  const locks = run.g.meta?.locks;
+  return !!locks && Object.hasOwn(locks, ch.id);
+}
+
 /**
- * The plan's overwrites plus the channel's overwrites for roles/members the layout does not manage
- * (e.g. a role the owner added by hand), which are kept. Managed roles follow the plan exactly.
+ * The plan's overwrites with an active /lock kept, exactly as /lock sets it: @everyone may neither
+ * write nor start threads, another managed role that would allow writing is switched to deny (its
+ * allow would beat the @everyone deny), and the Moderator role may write.
+ */
+function withLock(run, overwrites) {
+  const { everyone, admin, moderator } = run.roleIds;
+  const send = PermissionFlagsBits.SendMessages;
+  const list = overwrites.map((o) => ({ ...o }));
+  const entry = (id) => {
+    let o = list.find((x) => x.id === id);
+    if (!o) list.push((o = { id, type: OverwriteType.Role, allow: 0n, deny: 0n }));
+    return o;
+  };
+  const all = entry(everyone);
+  all.allow &= ~LOCK_BITS;
+  all.deny |= LOCK_BITS;
+  for (const o of list) {
+    if (o.id === everyone || o.id === admin || o.id === moderator || !(o.allow & send)) continue;
+    o.allow &= ~send;
+    o.deny |= send;
+  }
+  if (moderator) {
+    const mod = entry(moderator);
+    mod.allow |= send;
+    mod.deny &= ~send;
+  }
+  return list;
+}
+
+/**
+ * The plan's overwrites (plus an active /lock) and the channel's overwrites for roles/members the layout
+ * does not manage (e.g. a role the owner added by hand), which are kept. Managed roles follow the plan exactly.
  */
 function wantedOverwrites(run, spec, ch) {
+  const plan = spec.kind === 'channel' && isLocked(run, ch) ? withLock(run, spec.overwrites) : spec.overwrites;
   const kept = [...ch.permissionOverwrites.cache.values()]
     .filter((o) => !run.managedRoleIds.has(o.id))
     .map((o) => ({ id: o.id, type: o.type, allow: o.allow.bitfield, deny: o.deny.bitfield }));
-  return [...spec.overwrites, ...kept];
+  return [...plan, ...kept];
 }
 
 function sameOverwrites(ch, wanted) {
@@ -618,6 +816,25 @@ function findByName(run, spec, parentId) {
   return candidates.sort((a, b) => score(b) - score(a) || byPosition(a, b))[0] ?? null;
 }
 
+/**
+ * A channel adopted by name keeps the overwrites of roles/members /setup does not manage. Those that
+ * let someone see it (e.g. an old language role of the server) bypass the language choice: remember
+ * them, to warn once per role/member (noteChannelFindings).
+ */
+function noteForeignViewers(run, ch) {
+  const { guild } = run;
+  const me = guild.members.me;
+  const ignore = new Set([...run.managedRoleIds, me?.id, me?.roles.botRole?.id, guild.ownerId].filter(Boolean));
+  for (const o of ch.permissionOverwrites.cache.values()) {
+    if (ignore.has(o.id) || !o.allow.has(PermissionFlagsBits.ViewChannel)) continue;
+    // An Administrator role sees every channel anyway.
+    if (o.type === OverwriteType.Role && guild.roles.cache.get(o.id)?.permissions.has(PermissionFlagsBits.Administrator)) continue;
+    const entry = run.foreignViewers.get(o.id) ?? { type: o.type, channels: [] };
+    entry.channels.push(ch);
+    run.foreignViewers.set(o.id, entry);
+  }
+}
+
 async function createChannel(run, spec, parentId) {
   const options = { name: spec.name, type: spec.discordType, permissionOverwrites: spec.overwrites, reason: run.reason };
   if (parentId) options.parent = parentId;
@@ -652,7 +869,7 @@ async function convertType(run, spec, ch) {
 /** Edit name / topic / parent / user limit / overwrites in ONE request, and only what differs. */
 async function updateChannel(run, spec, ch, parentId) {
   const changes = {};
-  if (!nameMatches(run, ch, spec)) changes.name = spec.name; // renames are rate-limited (2 per 10 min)
+  if (!nameMatches(run, ch, spec)) changes.name = spec.name;
   if (spec.topic && TEXT_GROUP.has(ch.type) && (ch.topic ?? '').trim() !== spec.topic.trim()) changes.topic = spec.topic;
   if (spec.kind === 'channel' && ch.parentId !== parentId) changes.parent = parentId;
   if (spec.userLimit !== null && VOICE_GROUP.has(ch.type) && ch.userLimit !== spec.userLimit) {
@@ -661,7 +878,22 @@ async function updateChannel(run, spec, ch, parentId) {
   const overwrites = wantedOverwrites(run, spec, ch);
   if (!sameOverwrites(ch, overwrites)) changes.permissionOverwrites = overwrites;
   if (!Object.keys(changes).length) return;
-  const updated = await ch.edit({ ...changes, reason: run.reason });
+  let updated;
+  try {
+    updated = await ch.edit({ ...changes, reason: run.reason });
+  } catch (err) {
+    // Discord allows only 2 name/topic changes per channel per 10 minutes. Instead of waiting, the
+    // client rejects such a request with a RateLimitError (src/bot.js): apply the rest of the changes
+    // (permissions, category) now, and leave the name/topic for a later run.
+    if (!(err instanceof RateLimitError) || (changes.name === undefined && changes.topic === undefined)) throw err;
+    run.warn('w_renameLater', { channel: label(ch), minutes: retryMinutes(err) });
+    const rest = { ...changes };
+    delete rest.name;
+    delete rest.topic;
+    if (!Object.keys(rest).length) return;
+    markUpdated(run, (await ch.edit({ ...rest, reason: run.reason })).id);
+    return;
+  }
   if (changes.name) noteName(run, updated, spec);
   markUpdated(run, updated.id);
 }
@@ -673,7 +905,9 @@ async function ensureChannel(run, spec, parentId) {
     run.claimed.add(ch.id);
     map[spec.key] = ch.id;
   };
-  let ch = findStored(run, spec, map) ?? findByName(run, spec, parentId);
+  let ch = findStored(run, spec, map);
+  const adoptedByName = !ch;
+  if (!ch) ch = findByName(run, spec, parentId);
   if (!ch) {
     try {
       claim(await createChannel(run, spec, parentId));
@@ -683,7 +917,9 @@ async function ensureChannel(run, spec, parentId) {
     return;
   }
   claim(ch);
+  if (adoptedByName) noteForeignViewers(run, ch);
   ch = await convertType(run, spec, ch);
+  if (spec.kind === 'channel' && isLocked(run, ch)) run.locksKept.push(ch);
   try {
     await updateChannel(run, spec, ch, parentId);
   } catch (err) {
@@ -722,21 +958,37 @@ function pruneStore(run) {
   for (const id of Object.keys(g.meta.channelNames ?? {})) if (!run.claimed.has(id)) delete g.meta.channelNames[id];
 }
 
+/** What the channel passes noticed: kept /locks (a note) and adopted channels other roles can see (warnings). */
+function noteChannelFindings(run) {
+  const { guild } = run;
+  if (run.locksKept.length) {
+    const channels = run.locksKept;
+    run.notes.push((l) => tr(S, l, 'r_locks', { list: joinNames(channels.map(label), l) }));
+  }
+  for (const [id, { type, channels }] of run.foreignViewers) {
+    const name =
+      type === OverwriteType.Member
+        ? (guild.members.cache.get(id)?.displayName ?? guild.client.users.cache.get(id)?.username)
+        : guild.roles.cache.get(id)?.name;
+    run.warn('w_foreignView', { who: `@${name ?? id}`, list: namesVar(channels, 250) });
+  }
+}
+
 // ----------------------------------------------------------------------------- 3. Community
 
-function firstTextChannel(run, keys) {
+function firstTextChannel(guild, g, keys) {
   for (const key of keys) {
-    const ch = run.guild.channels.cache.get(run.g.channels[key]);
+    const ch = guild.channels.cache.get(g.channels[key]);
     if (ch?.type === ChannelType.GuildText) return ch;
   }
   return null;
 }
 
 async function enableCommunity(run) {
-  const { ctx, guild } = run;
+  const { ctx, guild, g } = run;
   if (run.hasCommunity || !ctx.config.community?.enable) return;
-  const rules = firstTextChannel(run, RULES_KEYS);
-  const updates = firstTextChannel(run, UPDATES_KEYS);
+  const rules = firstTextChannel(guild, g, RULES_KEYS);
+  const updates = firstTextChannel(guild, g, UPDATES_KEYS);
   if (!rules || !updates) {
     run.warn('w_communityChannels');
     return;
@@ -756,6 +1008,27 @@ async function enableCommunity(run) {
   } catch (err) {
     run.warn('w_community', { error: errText(err) });
   }
+}
+
+/**
+ * A Community server needs a rules and an updates channel, and Discord refuses to delete them. When one
+ * points at a channel that is not in the layout (e.g. the #rules the "Enable Community" wizard creates),
+ * point it at the layout's own, so the old one can be deleted. Throws on failure.
+ */
+async function repointCommunity(guild, g, unmanaged, reason) {
+  if (!guild.features.includes(GuildFeature.Community)) return;
+  const changes = {};
+  const rules = firstTextChannel(guild, g, RULES_KEYS);
+  const updates = firstTextChannel(guild, g, UPDATES_KEYS);
+  if (rules && unmanaged.some((c) => c.id === guild.rulesChannelId)) changes.rulesChannel = rules.id;
+  if (updates && unmanaged.some((c) => c.id === guild.publicUpdatesChannelId)) changes.publicUpdatesChannel = updates.id;
+  if (!Object.keys(changes).length) return;
+  await guild.edit({ ...changes, reason });
+}
+
+/** True when Discord refuses to delete the channel: a Community server's rules or updates channel. */
+function communityRequired(guild, ch) {
+  return guild.features.includes(GuildFeature.Community) && [guild.rulesChannelId, guild.publicUpdatesChannelId].includes(ch.id);
 }
 
 // ----------------------------------------------------------------------------- 5. positions
@@ -800,89 +1073,259 @@ async function syncPositions(run) {
   for (const id of touched) if (run.claimed.has(id)) markUpdated(run, id);
 }
 
-// ----------------------------------------------------------------------------- 6. clean-up
+// ----------------------------------------------------------------------------- 6. channels outside the layout
 
-/** Community servers need a rules and an updates channel: point them at ours before deleting the old ones. */
-async function repointCommunityChannels(run, extra) {
-  const { guild } = run;
-  if (!guild.features.includes(GuildFeature.Community)) return;
-  const changes = {};
-  const rules = firstTextChannel(run, RULES_KEYS);
-  const updates = firstTextChannel(run, UPDATES_KEYS);
-  if (extra.some((c) => c.id === guild.rulesChannelId) && rules) changes.rulesChannel = rules.id;
-  if (extra.some((c) => c.id === guild.publicUpdatesChannelId) && updates) changes.publicUpdatesChannel = updates.id;
-  if (!Object.keys(changes).length) return;
-  try {
-    await guild.edit({ ...changes, reason: run.reason });
-  } catch (err) {
-    run.warn('w_communityRepoint', { error: errText(err) });
-  }
-}
-
-async function cleanUp(run) {
-  const { ctx, guild, g } = run;
-  // Never touched: layout channels (matched in this run, or stored by an earlier one, e.g. when their
-  // category could not be re-created), open tickets, every channel in the tickets category, join-to-create channels.
+/**
+ * Channels and categories /setup does not manage — what clean deletes. Never in it: layout channels
+ * (matched in this run, or stored by an earlier one, e.g. when their category could not be re-created),
+ * open tickets, every channel in the tickets category, join-to-create voice channels and threads.
+ */
+function unmanagedChannels(guild, g, claimed = []) {
   const keep = new Set([
-    ...run.claimed,
+    ...claimed,
     ...Object.values(g.channels),
     ...Object.values(g.categories),
     ...Object.keys(g.tickets?.open ?? {}),
     ...Object.keys(g.tempVoice ?? {}),
   ]);
   const ticketCategory = g.categories.tickets ?? null;
-  const extra = [...guild.channels.cache.values()].filter(
+  return [...guild.channels.cache.values()].filter(
     (c) => !c.isThread() && !keep.has(c.id) && !(ticketCategory && c.parentId === ticketCategory),
   );
+}
 
-  if (!run.clean) {
-    const everyone = guild.roles.everyone;
-    const visible = extra.filter(
-      (c) => c.type !== ChannelType.GuildCategory && c.permissionsFor(everyone)?.has(PermissionFlagsBits.ViewChannel),
-    );
-    if (visible.length) run.warn('w_leftovers', { count: visible.length, list: listNames(visible.sort(byPosition)) });
-    return;
-  }
-  // Deleting is only safe when both channel passes went through: otherwise layout channels might
-  // not have been recognised and would look like leftovers.
+/**
+ * Without clean: warnings about what new members or language members can still see, and about
+ * everything clean would delete. With clean: the list for the report, with a "Delete" button
+ * (onCleanButton deletes after the confirmation). Nothing is deleted here.
+ */
+async function cleanUp(run) {
+  const { guild, g } = run;
+  // Only when both channel passes went through: otherwise layout channels might not have been
+  // recognised and would look like leftovers.
   if (run.passesDone < 2) {
-    run.warn('w_cleanSkipped');
+    if (run.clean) run.warn('w_cleanSkipped');
+    return;
+  }
+  const extra = unmanagedChannels(guild, g, run.claimed);
+  try {
+    await repointCommunity(guild, g, extra, run.reason);
+  } catch (err) {
+    run.warn('w_communityRepoint', { error: errText(err) });
+  }
+  const required = extra.filter((c) => communityRequired(guild, c));
+  const deletable = extra.filter((c) => !required.includes(c)).sort(deletionOrder);
+
+  if (run.clean) {
+    for (const ch of required) run.warn('w_cleanRequired', { channel: label(ch) });
+    if (!deletable.length) {
+      run.notes.push((l) => tr(S, l, 'r_cleanNothing'));
+      return;
+    }
+    run.cleanList = deletable;
+    run.cleanToken = createCleanToken(run, deletable);
     return;
   }
 
-  await repointCommunityChannels(run, extra);
-  // Channels first, then the (now empty) categories.
-  extra.sort((a, b) => Number(a.type === ChannelType.GuildCategory) - Number(b.type === ChannelType.GuildCategory));
-  for (const ch of extra) {
-    if (ch.id === run.commandChannelId) {
-      run.deleteLater = ch.id;
-      run.notes.push((l) => tr(S, l, 'r_selfDelete'));
+  const everyone = guild.roles.everyone;
+  const memberRoles = [...LANGS, 'moderator'].map((key) => guild.roles.cache.get(run.roleIds[key])).filter(Boolean);
+  const channels = extra.filter((c) => c.type !== ChannelType.GuildCategory).sort(byPosition);
+  const visible = channels.filter((c) => canView(c, everyone, everyone));
+  const forMembers = channels.filter((c) => !visible.includes(c) && memberRoles.some((role) => canView(c, everyone, role)));
+  if (visible.length) run.warn('w_leftovers', { count: visible.length, list: namesVar(visible) });
+  if (forMembers.length) run.warn('w_leftoversMembers', { count: forMembers.length, list: namesVar(forMembers) });
+  if (deletable.length) run.warn('w_cleanPreview', { count: deletable.length, list: namesVar(deletable) });
+}
+
+/** Remember a clean-up list for its buttons. Only the newest list of a server stays valid. */
+function createCleanToken(run, channels) {
+  const now = Date.now();
+  for (const [token, p] of pendingCleans) {
+    if (now - p.createdAt > CLEAN_TTL_MS || p.guildId === run.guild.id) pendingCleans.delete(token);
+  }
+  const token = crypto.randomBytes(8).toString('hex');
+  pendingCleans.set(token, { guildId: run.guild.id, userId: run.userId, ids: channels.map((c) => c.id), createdAt: now });
+  return token;
+}
+
+/**
+ * The clean-up list for the report, grouped by category, e.g.
+ *   *no category*: #a
+ *   📁 **OLD STUFF** *(whole category)*: #b, #c
+ *   📁 **КОММУНИКАЦИЯ**: #junk
+ * cut to `max` characters, the rest summed up as "+N more".
+ */
+function cleanPreview(guild, items, lang, max = 1000) {
+  const t = (key, vars) => tr(S, lang, key, vars);
+  const whole = new Set(items.filter((c) => c.type === ChannelType.GuildCategory).map((c) => c.id));
+  const groups = new Map([...whole].map((id) => [id, []]));
+  for (const c of [...items].sort(byPosition)) {
+    if (c.type === ChannelType.GuildCategory) continue;
+    const key = c.parentId ?? '';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(c);
+  }
+  const category = (id) => guild.channels.cache.get(id);
+  const order = [...groups.keys()].sort((a, b) => {
+    if (!a || !b) return a ? 1 : -1; // channels without a category first, like in Discord
+    const [ca, cb] = [category(a), category(b)];
+    return ca && cb ? byPosition(ca, cb) : 0;
+  });
+  const budget = max - 40; // room for "+N more"
+  const lines = [];
+  let used = 0;
+  let hidden = 0;
+  let full = false;
+  for (const id of order) {
+    const channels = groups.get(id);
+    if (full) {
+      hidden += channels.length + (whole.has(id) ? 1 : 0);
       continue;
     }
-    const communityRequired = [guild.rulesChannelId, guild.publicUpdatesChannelId].includes(ch.id);
-    if (communityRequired && guild.features.includes(GuildFeature.Community)) {
-      run.warn('w_cleanCommunity', { channel: label(ch) });
+    const head = id
+      ? `📁 **${category(id)?.name ?? id}**${whole.has(id) ? ` *${t('r_wholeCategory')}*` : ''}`
+      : `*${t('r_noCategory')}*`;
+    const sep = lines.length ? 1 : 0;
+    if (used + sep + head.length > budget) {
+      full = true;
+      hidden += channels.length + (whole.has(id) ? 1 : 0);
+      continue;
+    }
+    let line = head;
+    let shown = 0;
+    for (const c of channels) {
+      const part = `${shown ? ', ' : ': '}${label(c)}`;
+      if (used + sep + line.length + part.length > budget) {
+        full = true;
+        break;
+      }
+      line += part;
+      shown++;
+    }
+    hidden += channels.length - shown;
+    if (!shown && !whole.has(id)) continue; // a kept category with nothing shown in it
+    lines.push(line);
+    used += sep + line.length;
+  }
+  if (hidden) lines.push(t('r_plusMore', { count: hidden }));
+  return truncate(lines.join('\n'), 1024);
+}
+
+/**
+ * Delete a confirmed clean-up list: only what is STILL not managed (a /setup run, a new ticket or a temp
+ * voice channel since then keeps it), channels before categories. The channel the button was pressed in
+ * (`here`) goes ~60 s later (returned as `later`).
+ */
+async function deleteUnmanaged(ctx, guild, ids, { reason, here }) {
+  const g = ctx.store.guild(guild.id);
+  const unmanaged = unmanagedChannels(guild, g);
+  const still = new Set(unmanaged.map((c) => c.id));
+  const result = { deleted: [], kept: [], community: [], failed: [], later: null, repointError: null };
+  const targets = [];
+  for (const id of ids) {
+    const ch = guild.channels.cache.get(id);
+    if (!ch) continue; // already gone
+    if (still.has(id)) targets.push(ch);
+    else result.kept.push(label(ch));
+  }
+  try {
+    await repointCommunity(guild, g, unmanaged, reason);
+  } catch (err) {
+    result.repointError = errText(err);
+  }
+  for (const ch of targets.sort(deletionOrder)) {
+    if (communityRequired(guild, ch)) {
+      result.community.push(label(ch));
+      continue;
+    }
+    if (ch.id === here) {
+      result.later = ch;
       continue;
     }
     try {
-      await ch.delete(run.reason);
-      run.deleted++;
+      await ch.delete(reason);
+      result.deleted.push(label(ch));
       ctx.log.info(`[setup] ${guild.name}: deleted ${label(ch)} (not in the layout).`);
     } catch (err) {
       if (discordCode(err) === RESTJSONErrorCodes.UnknownChannel) continue; // already gone
-      run.warn('w_delete', { channel: label(ch), error: errText(err) });
+      result.failed.push({ channel: label(ch), error: errText(err) });
     }
+  }
+  return result;
+}
+
+/** What a confirmed clean-up did, for the admin and the staff chat. */
+function cleanResultText(result, lang) {
+  const t = (key, vars) => tr(S, lang, key, vars);
+  const lines = [
+    result.deleted.length ? t('c_done', { count: result.deleted.length, list: joinNames(result.deleted, lang, 1200) }) : t('c_none'),
+  ];
+  if (result.later) lines.push(t('r_selfDelete'));
+  for (const channel of result.community) lines.push(`⚠️ ${t('w_cleanCommunity', { channel })}`);
+  if (result.kept.length) lines.push(`⚠️ ${t('c_kept', { list: joinNames(result.kept, lang) })}`);
+  for (const f of result.failed) lines.push(`⚠️ ${t('w_delete', { channel: f.channel, error: inLang(f.error, lang) })}`);
+  if (result.repointError) lines.push(`⚠️ ${t('w_communityRepoint', { error: inLang(result.repointError, lang) })}`);
+  return truncate(lines.join('\n'), 1900);
+}
+
+/** "Delete" / "Cancel" under a /setup clean:true report: customId 'setup:clean:<token>' | 'setup:cancel:<token>'. */
+async function onCleanButton(ctx, interaction) {
+  const lang = ctx.interactionLang(interaction);
+  const { guild } = interaction;
+  const [, action, token] = interaction.customId.split(':');
+  const pending = token ? pendingCleans.get(token) : undefined;
+  if (!pending || pending.guildId !== interaction.guildId || Date.now() - pending.createdAt > CLEAN_TTL_MS) {
+    if (token) pendingCleans.delete(token);
+    await interaction.update({ content: tr(S, lang, 'c_expired'), components: [] });
+    return;
+  }
+  const refuse = (content) => interaction.reply({ content, flags: MessageFlags.Ephemeral });
+  if (pending.userId !== interaction.user.id) {
+    await refuse(tr(S, lang, 'c_notYours'));
+    return;
+  }
+  if (!ctx.isAdmin(interaction.member)) {
+    await refuse(tr(COMMON, lang, 'noPermission'));
+    return;
+  }
+  if (action !== 'clean') {
+    pendingCleans.delete(token);
+    await interaction.update({ content: tr(S, lang, 'c_cancelled'), components: [] });
+    return;
+  }
+  // A /setup run at the same time could be adopting some of these channels right now.
+  if (running.has(guild.id)) {
+    await refuse(tr(S, lang, 'alreadyRunning'));
+    return;
+  }
+  // Single use, and gone before anything else happens: a double click can never delete twice.
+  pendingCleans.delete(token);
+  running.add(guild.id);
+  try {
+    await interaction.update({ content: tr(S, lang, 'c_deleting', { count: pending.ids.length }), components: [] });
+    const reason = truncate(tr(S, lang, 'audit', { user: interaction.user.tag }), 512);
+    // A thread's parent is the channel that would be deleted.
+    const here = interaction.channel?.isThread() ? interaction.channel.parentId : interaction.channelId;
+    const result = await deleteUnmanaged(ctx, guild, pending.ids, { reason, here });
+    await interaction
+      .editReply({ content: cleanResultText(result, lang), allowedMentions: { parse: [] } })
+      .catch((err) => ctx.log.warn(`[setup] Could not show the clean-up result to ${interaction.user.tag}: ${err.message}`));
+    await postToStaff(ctx, guild, (l) => ({
+      content: truncate(`${tr(S, l, 'c_log', { user: interaction.user.tag })}\n${cleanResultText(result, l)}`, 2000),
+    }));
+    if (result.later) scheduleDelete(ctx, guild, result.later.id, reason);
+  } finally {
+    running.delete(guild.id);
   }
 }
 
-/** Delete the channel /setup was used in, after the admin had time to read the report. */
+/** Delete the channel a clean-up was confirmed in, after the admin had time to read the result. */
 function scheduleDelete(ctx, guild, channelId, reason) {
   const timer = setTimeout(async () => {
     try {
       const ch = guild.channels.cache.get(channelId);
-      const g = ctx.store.guild(guild.id);
-      // A /setup run in the meantime may have adopted it as a layout channel: then it stays.
-      if (!ch || Object.values(g.channels).includes(channelId) || Object.values(g.categories).includes(channelId)) return;
+      // A /setup run in the meantime may have adopted it as a layout channel (or it became a ticket…): then it stays.
+      if (!ch || !unmanagedChannels(guild, ctx.store.guild(guild.id)).some((c) => c.id === channelId)) return;
       await ch.delete(reason);
       ctx.log.info(`[setup] ${guild.name}: deleted ${label(ch)} (not in the layout).`);
     } catch (err) {
@@ -961,6 +1404,11 @@ async function syncInvite(run) {
 
 // ----------------------------------------------------------------------------- 9. emojis
 
+/**
+ * One emoji per file in assets/emojis/. The file's hash is stored with the emoji: when the file
+ * changes, the emoji is uploaded again (Discord cannot change an emoji's picture) and the old one
+ * deleted. Emojis stored before hashes existed, and ones adopted by name, are taken as they are.
+ */
 async function syncEmojis(run) {
   const { guild, g } = run;
   const files = listEmojiAssets();
@@ -971,24 +1419,42 @@ async function syncEmojis(run) {
   for (const file of files) {
     if (seen.has(file.name)) continue; // e.g. star.png and star.gif: the first one wins
     seen.add(file.name);
+    const hash = fileHash(file.path);
     const stored = g.emojis[file.name];
-    if (stored?.id && guild.emojis.cache.has(stored.id)) continue;
-    const existing = guild.emojis.cache.find((e) => e.name === file.name);
-    if (existing) {
-      g.emojis[file.name] = { id: existing.id, animated: existing.animated };
-      continue;
+    const current = stored?.id ? guild.emojis.cache.get(stored.id) : undefined;
+    if (current) {
+      stored.hash ??= hash;
+      if (stored.hash === hash) continue;
+    } else {
+      const existing = guild.emojis.cache.find((e) => e.name === file.name);
+      if (existing) {
+        g.emojis[file.name] = { id: existing.id, animated: existing.animated, hash };
+        continue;
+      }
     }
     if (file.size > EMOJI_MAX_BYTES) {
       run.warn('w_emojiTooBig', { name: file.name });
       continue;
     }
+    // New picture first, then the old one goes: if the upload fails, the old emoji stays.
+    let emoji;
     try {
-      const emoji = await guild.emojis.create({ attachment: file.path, name: file.name, reason: run.reason });
-      g.emojis[file.name] = { id: emoji.id, animated: emoji.animated };
-      run.emojis++;
+      emoji = await guild.emojis.create({ attachment: file.path, name: file.name, reason: run.reason });
     } catch (err) {
       if (discordCode(err) === RESTJSONErrorCodes.MaximumNumberOfEmojisReached) noSlots.push(`:${file.name}:`);
-      else run.warn('w_emoji', { name: file.name, error: errText(err) });
+      else run.warn(current ? 'w_emojiReplace' : 'w_emoji', { name: file.name, error: errText(err) });
+      continue;
+    }
+    g.emojis[file.name] = { id: emoji.id, animated: emoji.animated, hash };
+    run.emojis++;
+    if (!current) continue;
+    run.emojisReplaced.push(file.name);
+    try {
+      await current.delete(run.reason);
+    } catch (err) {
+      if (discordCode(err) !== RESTJSONErrorCodes.UnknownEmoji) {
+        run.warn('w_emojiOldDelete', { name: file.name, error: errText(err) });
+      }
     }
   }
   if (noSlots.length) run.warn('w_emojiLimit', { list: noSlots.join(', ') });
@@ -1000,7 +1466,7 @@ async function syncEmojis(run) {
 function warningFields(texts, lang) {
   const chunks = [];
   for (const text of texts) {
-    const line = `• ${truncate(text, 300)}`;
+    const line = `• ${truncate(text, 600)}`;
     const last = chunks[chunks.length - 1];
     if (last && last.text.length + 1 + line.length <= 960) {
       last.text += `\n${line}`;
@@ -1013,7 +1479,7 @@ function warningFields(texts, lang) {
   const hidden = texts.length - shown.reduce((n, c) => n + c.count, 0);
   if (hidden > 0) shown[shown.length - 1].text += `\n${tr(S, lang, 'r_more', { count: hidden })}`;
   return shown.map((c, i) => ({
-    name: i === 0 ? tr(S, lang, 'r_warnings', { count: texts.length }) : '\u200b', // later fields: no title
+    name: i === 0 ? tr(S, lang, 'r_warnings', { count: texts.length }) : '​', // later fields: no title
     value: c.text,
   }));
 }
@@ -1030,19 +1496,24 @@ function buildReport(ctx, guild, run, lang, user) {
 
   const lines = [
     t('r_roles', { created: run.rolesCreated, updated: run.rolesUpdated.size }),
-    t('r_channels', { created: run.created.size, updated: run.updated.size, deleted: run.deleted }),
+    // Nothing is deleted by the run itself any more: a clean-up needs its "Delete" button.
+    t('r_channels', { created: run.created.size, updated: run.updated.size, deleted: 0 }),
     t('r_community', { state: t(run.hasCommunity ? 'r_on' : 'r_off') }),
     t('r_invite', { invite: ctx.inviteUrl(guild) ?? t('r_none') }),
     t('r_emojis', { count: run.emojis }),
   ];
+  if (run.emojisReplaced.length) lines.push(t('r_emojisReplaced', { list: run.emojisReplaced.map((n) => `:${n}:`).join(', ') }));
   if (run.notes.length) lines.push('', ...run.notes.map((note) => note(lang)));
 
   const embed = new EmbedBuilder()
     .setColor(run.warnings.length ? WARN_COLOR : ctx.brandColor())
     .setTitle(t(run.warnings.length ? 'r_titleWarn' : 'r_title'))
-    .setDescription(lines.join('\n'))
+    .setDescription(truncate(lines.join('\n'), 4096))
     .setFooter({ text: t('r_by', { user: user.tag }) })
     .setTimestamp();
+  if (run.cleanList?.length) {
+    embed.addFields({ name: t('r_cleanTitle', { count: run.cleanList.length }), value: cleanPreview(guild, run.cleanList, lang) });
+  }
   if (run.warnings.length) embed.addFields(warningFields(run.warnings.map((w) => w(lang)), lang));
   embed.addFields({
     name: t('r_next'),
@@ -1055,28 +1526,51 @@ function buildReport(ctx, guild, run, lang, user) {
   return embed;
 }
 
-/** Ephemeral report to the admin + a copy in the staff chat (in the staff language). */
+/** "Delete N channels" / "Cancel" for a clean:true report. */
+function cleanButtons(run, lang) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`setup:clean:${run.cleanToken}`)
+      .setStyle(ButtonStyle.Danger)
+      .setLabel(tr(S, lang, 'b_delete', { count: run.cleanList.length })),
+    new ButtonBuilder().setCustomId(`setup:cancel:${run.cleanToken}`).setStyle(ButtonStyle.Secondary).setLabel(tr(S, lang, 'b_cancel')),
+  );
+}
+
+/** A message in the staff chat, in the staff language; pings nobody. */
+async function postToStaff(ctx, guild, build) {
+  const staffChat = ctx.channel(guild, 'staff.chat');
+  if (!staffChat?.isTextBased()) return;
+  const staffLang = LANGS.includes(ctx.config.staffLanguage) ? ctx.config.staffLanguage : 'en';
+  await staffChat
+    .send({ ...build(staffLang), allowedMentions: { parse: [] } })
+    .catch((err) => ctx.log.warn(`[setup] Could not post in the staff chat: ${err.message}`));
+}
+
+/** Ephemeral report to the admin (with the clean-up buttons) + a copy in the staff chat (in the staff language). */
 async function deliverReport(ctx, interaction, run, lang) {
   const { guild } = interaction;
   if (run.aborted) {
-    await interaction.editReply({ content: tr(S, lang, 'aborted', { error: run.aborted }) }).catch(() => {});
+    await interaction.editReply({ content: tr(S, lang, 'aborted', { error: inLang(run.aborted, lang) }) }).catch(() => {});
     return;
   }
   const embed = buildReport(ctx, guild, run, lang, interaction.user);
+  const reply = { content: '', embeds: [embed], components: [] };
+  if (run.cleanToken) {
+    reply.content = tr(S, lang, 'r_cleanAsk', {
+      count: run.cleanList.length,
+      button: tr(S, lang, 'b_delete', { count: run.cleanList.length }),
+      cancel: tr(S, lang, 'b_cancel'),
+    });
+    reply.components = [cleanButtons(run, lang)];
+  }
   try {
-    await interaction.editReply({ content: '', embeds: [embed] });
+    await interaction.editReply(reply);
   } catch (err) {
+    if (run.cleanToken) pendingCleans.delete(run.cleanToken); // nobody can press its buttons
     ctx.log.warn(`[setup] Could not show the report to ${interaction.user.tag}: ${err.message}`);
   }
-  const staffChat = ctx.channel(guild, 'staff.chat');
-  if (staffChat?.isTextBased()) {
-    const staffLang = LANGS.includes(ctx.config.staffLanguage) ? ctx.config.staffLanguage : 'en';
-    const staffEmbed = staffLang === lang ? embed : buildReport(ctx, guild, run, staffLang, interaction.user);
-    await staffChat
-      .send({ embeds: [staffEmbed], allowedMentions: { parse: [] } })
-      .catch((err) => ctx.log.warn(`[setup] Could not post the report in the staff chat: ${err.message}`));
-  }
-  if (run.deleteLater) scheduleDelete(ctx, guild, run.deleteLater, run.reason);
+  await postToStaff(ctx, guild, (l) => ({ embeds: [l === lang ? embed : buildReport(ctx, guild, run, l, interaction.user)] }));
 }
 
 // ----------------------------------------------------------------------------- command
@@ -1109,6 +1603,7 @@ async function runSetup(ctx, interaction, lang, clean) {
     pruneStore(run);
     run.passesDone++;
   });
+  noteChannelFindings(run);
   await step(run, 'positions', async () => {
     if (run.passesDone < 2) return;
     try {
@@ -1177,7 +1672,7 @@ async function syncBotAvatar(ctx) {
     ctx.store.save();
     ctx.log.info('[setup] Updated the bot avatar from assets/.');
   } catch (err) {
-    ctx.log.warn(`[setup] Could not update the bot avatar: ${err.message}`);
+    ctx.log.warn(`[setup] Could not update the bot avatar: ${err.message || err.name}`);
   }
 }
 
@@ -1217,8 +1712,8 @@ const command = new SlashCommandBuilder()
   .addBooleanOption((option) =>
     option
       .setName('clean')
-      .setDescription('Also delete channels and categories that are not in the layout')
-      .setDescriptionLocalizations({ ru: 'Также удалить каналы и категории, которых нет в макете' })
+      .setDescription('Also list channels/categories not in the layout, with a button to delete them')
+      .setDescriptionLocalizations({ ru: 'Также показать каналы и категории не из макета, с кнопкой для их удаления' })
       .setRequired(false),
   );
 
@@ -1226,5 +1721,6 @@ export default {
   name: 'setup',
   commands: [command],
   handlers: { setup: handleSetup },
+  components: { setup: onCleanButton },
   onReady,
 };

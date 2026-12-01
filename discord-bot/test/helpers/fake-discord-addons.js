@@ -16,9 +16,11 @@
  *   moveVoice(client, member, channel)  a member joins / moves to / leaves (`null`) voice: the state changes,
  *                                       voiceStateUpdate is emitted and awaited, then pending work is flushed
  *   duplicateVoiceEvent(client, member, channel)  the same join delivered twice at once (a quick double join)
+ *   unavailableGuild(guild)             the Guild discord.js holds while Discord has not sent the server yet
+ *                                       (READY during an outage): same id, available = false, nothing cached
  */
 import { ChannelType, DiscordAPIError, Events, OverwriteType, PermissionsBitField } from 'discord.js';
-import { addChannel, flushAsync, seedLayout, setVoiceChannel } from './fake-discord.js';
+import { FakeGuild, addChannel, flushAsync, seedLayout, setVoiceChannel } from './fake-discord.js';
 
 // ============================================================================ Discord's errors
 
@@ -143,4 +145,21 @@ export async function duplicateVoiceEvent(client, member, channel) {
   ]);
   await flushAsync();
   return { oldState, newState };
+}
+
+// ============================================================================ outages
+
+/**
+ * The guild as discord.js holds it when READY listed it as `{ id, unavailable: true }` and its
+ * GUILD_CREATE has not arrived yet (a Discord outage, or a slow start): Guild#available is false,
+ * `name` is undefined and no channel, role, member or voice state is cached (Guild.js only sets
+ * `available = false` for such data). It is NOT put into client.guilds (the real one stays there):
+ * pass it to a module's onReady / sync to see what it does before Discord sends the server.
+ * @param {import('./fake-discord.js').FakeGuild} guild the server it stands for (same id, same store)
+ */
+export function unavailableGuild(guild) {
+  const stub = new FakeGuild(guild.client, { id: guild.id });
+  stub.available = false;
+  stub.name = undefined;
+  return stub;
 }
