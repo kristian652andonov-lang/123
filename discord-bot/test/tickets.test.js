@@ -788,8 +788,10 @@ test('SEC-8: /ticket close — the author confirms first (like the button), the 
   assert.ok(!w.guild.channels.cache.has(channel.id));
 
   const other = memberOf(w, 'en');
-  await submitForm(w, other, { lang: 'en' });
+  await submitForm(w, other, { lang: 'en', details: '   ' });
   const second = ticketChannelOf(w, other);
+  assert.equal(w.g.tickets.open[second.id].number, 2, 'numbers go on after a closed ticket');
+  assert.equal(field(embedOf(second.messages.cache.first()), 'Details'), '—', 'empty details → —');
   const mod = staffMember(w);
   const direct = await slash(w, mod, second, 'close');
   assert.deepEqual(direct.responses.map((r) => r.type), ['reply']);

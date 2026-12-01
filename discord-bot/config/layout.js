@@ -22,6 +22,7 @@
 //  Removing a channel from this file does NOT delete it in Discord: the bot just stops
 //  managing it (members who could see it still can). Delete it in Discord, or run
 //  /setup clean:true — it lists everything that is not in this file and asks before deleting.
+//  /setup's report warns about such channels.
 //
 //  Text-channel names: Discord turns them lowercase and replaces spaces with "-".
 //  The bold-italic capitals (𝘼…𝙕) are special Unicode letters, so they stay as is.

@@ -203,6 +203,13 @@ bot to have Administrator (else explain how to fix). `deferReply` ephemeral, pro
    (`TYPE_FALLBACK` keys need it). Find by stored id → by normalized name in the same parent (not already
    claimed) → create. Update name/topic/parent/overwrites when different. Overwrites: plan targets →
    ids (`everyone` = `guild.roles.everyone.id`), `type: OverwriteType.Role`, names → bits; compare before `.set`.
+   Overwrites of roles/members the layout does not manage are kept. A channel with a `g.meta.locks[channelId]`
+   record keeps its /lock (only the key is read): @everyone denies SendMessages, SendMessagesInThreads,
+   CreatePublicThreads, CreatePrivateThreads; other managed roles' allows of those become denies (admin/moderator
+   exempt); the Moderator role gets allow SendMessages where the plan lets moderators write; the report notes kept
+   locks. A channel adopted BY NAME: one warning per unmanaged role/member whose overwrite allows ViewChannel
+   (w_foreignView). A RateLimitError on the channel PATCH (2 name/topic changes per channel per 10 min; src/bot.js
+   rejects waits > 30 s) → the same edit again without name/topic + warning w_renameLater with the minutes.
 3. **Community** (if `config.community.enable` and the guild lacks `COMMUNITY`): `guild.edit({ features: [...guild.features, 'COMMUNITY'],
    verificationLevel: ≥ Low, explicitContentFilter: AllMembers, rulesChannel: <first lang>.rules (fallback gate.language),
    publicUpdatesChannel: staff.updates (fallback staff.modlog) })`. On failure: warning, continue with fallbacks.
@@ -210,18 +217,29 @@ bot to have Administrator (else explain how to fix). `deferReply` ephemeral, pro
    `TYPE_FALLBACK`. An existing text channel that should be announcement → `setType` when possible.
 5. **Positions**: one `guild.channels.setPositions()` with plan order (categories in order, channels in order
    within each category).
-6. **clean**: delete channels/categories not in the plan, except ticket channels (`g.tickets.open`), temp voice
-   channels (`g.tempVoice`) and the channel the command was used in (delete that one ~60 s later, and say so).
-   Without clean: list unmanaged channels still visible to @everyone as a warning.
+6. **Channels not in the layout** (everything except layout ids claimed or stored, open tickets, channels in the
+   tickets category, temp voice channels, threads), only after both passes. On every run, a Community server's
+   rules / updates channel that points at such a channel is moved to <first lang>.rules / staff.updates. Without
+   clean: warnings w_leftovers (visible to @everyone), w_leftoversMembers (visible to a language or the Moderator
+   role, e.g. removed from the layout), w_cleanPreview (everything clean would delete: count + first names).
+   With clean: the run deletes NOTHING; the ephemeral report lists the channels grouped by category ('+N more')
+   with buttons `setup:clean:<token>` (Danger, 'Delete N channels') / `setup:cancel:<token>` (`components: { setup }`;
+   in memory, 10 min TTL, single use, only the admin who ran it, ctx.isAdmin re-checked, only the newest list per
+   server, refused while /setup runs). On Delete the list is re-checked (only what is still unmanaged), channels
+   before categories, Community-required channels skipped, the channel the button was pressed in is deleted
+   ~60 s later; the result (deleted names) replaces the message content and is posted in staff.chat.
 7. **Guild settings**: system channel flags `SuppressJoinNotifications` + `SuppressJoinNotificationReplies`
    (when `welcome.deleteJoinMessages`); default notifications → only mentions; server icon from `assets.logo`
    when `branding.setServerIcon` and its hash changed (`g.meta.iconHash`).
 8. **Invite**: permanent invite (maxAge 0) to `gate.language` unless `config.links.discord` is set; reuse
    `g.invite` if still valid.
-9. **Emojis**: upload `listEmojiAssets()` (≤ 256 KB) not yet present → `g.emojis`.
+9. **Emojis**: `g.emojis[name] = {id, animated, hash}` (sha1 of the file). Missing → upload (≤ 256 KB). Stored emoji
+   with another hash → upload the new picture, then delete the old emoji (a failed upload keeps the old one and is
+   retried next run). Adopted by name, or stored without hash → takes the current file's hash, no upload.
 10. `g.setup = { done: true, at, community }`, then `await ctx.syncAll(guild)`.
-11. Report embed (ephemeral): created/updated/deleted counts, Community status, invite, warnings,
-    next steps (move bot role to top, give staff roles, test with an alt). Also post it in `staff.chat`.
+11. Report embed (ephemeral): created/updated counts, Community status, invite, warnings, next steps (move bot
+    role to top, give staff roles, test with an alt); with clean:true also the clean-up list and, in the ephemeral
+    copy only, the Delete/Cancel buttons. Also posted in `staff.chat` (without buttons).
 `onReady`: bot avatar from `assets.logo` when `branding.setBotAvatar` and hash ≠ `ctx.store.data.meta.avatarHash`
 (once per process). If set up: warn in the console about stored channels that no longer exist.
 
@@ -291,13 +309,26 @@ join/leave/move (`logging.voice`). Skip bots' messages and the log channels them
 `content/templates/tickets-panel.<lang>.md`, button `ticket:open:<lang>`. Open → modal `ticket:modal:<lang>`
 (subject, description) → private channel in category `tickets` (`ticket-0001-name`, overwrites: @everyone deny view,
 user + Moderator allow, bot allow) → intro embed + Close/Claim buttons, pings (allowedMentions!). Max open per user.
-Close → confirm (`ticket:confirmclose:<channelId>`) → transcript .txt to `staff.ticketlog` → delete channel after ~5 s.
+Close: the button gives a private confirmation (`ticket:confirmclose:<channelId>`); `/ticket close` closes at once for
+staff, the author gets the same confirmation first. On close the bot takes the last `tickets.transcriptLimit`
+messages and downloads the files posted in the ticket (up to 8 MB each, at most 50 files / 50 MB per ticket, within
+a 2-minute budget) and posts them to `staff.ticketlog` with the summary embed and the transcript .txt (≤ 10 files and
+8 MB per message; a transcript over 8 MB is split into `ticket-0001-partN.txt`). The transcript names saved files and
+marks the others "not saved (too large / too many files / download failed)". A copy of the transcript is written to
+`<data>/transcripts/ticket-0001_<UTC date>.txt` (never overwritten). The channel is deleted ~5 s later ONLY if the
+ticket-log post worked; otherwise (transcriptLimit > 0) the ticket stays open with a notice. Anti-spam: 5 min
+cooldown after opening a ticket (staff exempt); a ticket being closed still counts toward `maxOpenPerUser`; the
+Moderator role is pinged at most once per member every 10 min. `onReady`/`sync` do nothing while `guild.available`
+is false. The panel template gets the var `{maxFileSize}`. Test hook: named export `ticketIO`
+{ download(url, { maxBytes, timeoutMs }) → Buffer, transcriptDir() }.
 `/ticket add|remove user`, `/ticket close`. `channelDelete` cleans `g.tickets.open`.
 
 ### tempvoice — `src/features/tempvoice.js`
 `voiceStateUpdate`: joining a hub (`ctx.plan.hubs`) creates `🔊│{username}` (config `tempVoice.name`) in the hub's
-category with the category's overwrites + owner allow ManageChannels/MoveMembers, moves the member (10 s cooldown; reuse
-an existing own channel); temp channels are deleted when empty. `onReady` cleans stale ones; `channelDelete` cleans store.
+category with the category's overwrites + owner allow ManageChannels/MoveMembers/Speak/Stream — never
+ViewChannel/Connect (seeing and joining come from the language role, so an owner who switches language loses the
+channel), moves the member (10 s cooldown; reuse an existing own channel); temp channels are deleted when empty.
+`onReady` cleans stale ones (skipped while `guild.available` is false); `channelDelete` cleans store.
 
 ### wipe — `src/features/wipe.js`
 `/wipe promocode [server_ip] [note]` (default permission Administrator; runtime `ctx.isAdmin`). Validates the

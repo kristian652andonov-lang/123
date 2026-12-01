@@ -50,7 +50,9 @@ What `/setup` builds, modelled on your reference server:
 - **Server log**: deleted and edited messages, joins and leaves, nickname and role
   changes, bans made by hand, and optionally voice activity.
 - **Tickets**: a button opens a short form, which creates a private channel with staff.
-  Closing it saves a transcript to `#ticket-log`.
+  Closing it saves a transcript, plus the files posted in it (up to 8 MB each), to `#ticket-log`.
+  A copy of the transcript also goes to `data/transcripts/`. If saving fails, the ticket stays
+  open. A member can open a new ticket at most every 5 minutes.
 - **Join-to-create voice**: joining "➕ Create a channel" gives you your own voice channel,
   which is deleted when it's empty.
 
@@ -134,7 +136,7 @@ the bot only works while it's running.
    of the report is also posted in **💬・staff-chat**.
 3. Because `clean` was on, the report also lists the channels that are **not** in the layout,
    with a **Delete** button. On a fresh server these are Discord's default `#general` and
-   `General`. Check the list and press the button. The channel you are in is deleted a
+   `General` channels and their two categories. Check the list and press the button. The channel you are in is deleted a
    minute later.
    ⚠ `clean` deletes **every** channel and category that is not in `config/layout.js`,
    together with its messages. Use it on a new server, and always read the list first.
@@ -223,6 +225,7 @@ messages and automod stop. Options:
 | The `/setup` report says Community mode could not be turned on | Turn it on yourself: Server Settings → Enable Community. In the wizard, pick **📕・правила** as the Rules channel and **📢・discord-updates** as the Community Updates channel. Don't pick "Create one for me": that makes channels new members can see. Then run `/setup`. The announcement channels are converted automatically. The forum (💡 ideas) and stage (Трибуна / Tribune) stand-ins can't be converted: delete them and run `/setup` again |
 | A music or other bot can't join the voice channels | Give it both language roles (see *Everyday use*) |
 | A new moderator "can't see the server" | They need to pick a language with the buttons, like everyone else |
+| The `/setup` report says a channel was not renamed | Discord allows only 2 name or topic changes per channel every 10 minutes. Run `/setup` again after the number of minutes the report gives. Everything else was already fixed |
 | Commands don't appear in a second server | The bot only works in its home server, the first one where `/setup` ran (or `GUILD_ID` in `.env`) |
 | The bot stopped answering ("This interaction failed") and its window shows *Select* in the title | Text in the console window is selected. Press **Esc** |
 | You (the owner) see both languages | That's normal: owners and admins see everything. Test with a second account |
@@ -237,5 +240,6 @@ content/channels/     posts the bot keeps in channels (ru/…, en/…)
 content/templates/    welcome message and panels
 assets/               your pictures and custom emojis
 data/db.json          the bot's memory (cases, tickets…) — created automatically
+data/transcripts/     a copy of every closed ticket's transcript
 src/                  the bot's code (see docs/DEVELOPING.md)
 ```

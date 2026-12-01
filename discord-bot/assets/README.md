@@ -47,7 +47,8 @@ used instead:
 ✅ = already added from your gallery.
 
 After adding or changing pictures:
-- the **server icon** and **custom emojis** update when you run `/setup` (a changed emoji
-  picture is uploaded again);
+- the **server icon** and **custom emojis** update when you run `/setup`. A changed emoji
+  picture is uploaded again: the bot adds the new emoji first, then deletes the old one. If
+  all emoji slots are full, delete one in Server Settings → Emoji first;
 - **posts and panels** (info, language panel, welcome, wipe) update with `/refresh`;
 - the **bot's avatar** updates the next time the bot starts.

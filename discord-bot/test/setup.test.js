@@ -39,6 +39,7 @@ import {
   textOf,
   visibleChannels,
 } from './helpers/fake-discord.js';
+import { cleanAll, pressButton, reportButtons } from './helpers/setup-world.js';
 
 const DISCORD_TYPE = {
   text: ChannelType.GuildText,
@@ -66,10 +67,11 @@ const staffChat = (w) => w.ctx.channel(w.guild, 'staff.chat');
 
 /** Run /setup the way Discord delivers it (default: by the owner, from staff.chat once it exists, else #general). */
 async function runSetup(w, { member = w.owner, channel, clean, locale = 'en-US' } = {}) {
+  const where = channel ?? staffChat(w) ?? w.guild.fake.general;
   const interaction = createChatInput({
     guild: w.guild,
     member,
-    channel: channel ?? staffChat(w) ?? w.guild.fake.general,
+    channel: where,
     command: setup.commands[0],
     options: clean === undefined ? {} : { clean },
     locale,
@@ -78,6 +80,7 @@ async function runSetup(w, { member = w.owner, channel, clean, locale = 'en-US' 
   await setup.handlers.setup(w.ctx, interaction);
   return {
     interaction,
+    channel: where,
     calls: w.client.calls.since(mark),
     mutations: w.client.calls.mutations(mark),
     report: textOf(interaction),
@@ -339,19 +342,21 @@ test('/setup then the modules\' sync (content + language): posts once, and a sec
 
 // ============================================================================= who sees what
 
-test('with clean:true a newcomer ends up seeing ONLY gate.language (read-only); #general goes a minute later', async (t) => {
+test('with clean:true + "Delete" a newcomer ends up seeing ONLY gate.language (read-only); #general goes a minute later', async (t) => {
   const w = await world(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const newcomer = createMember(w.guild, { username: 'newcomer' });
   const general = w.guild.fake.general;
   const r = await runSetup(w, { channel: general, clean: true });
+  assert.ok(!r.calls.some((e) => e.op === 'channel.delete'), 'the run itself deletes nothing: it asks first');
+  const c = await pressButton(w, r); // pressed in #general, where /setup ran
 
-  const deleted = r.calls.filter((e) => e.op === 'channel.delete');
+  const deleted = c.calls.filter((e) => e.op === 'channel.delete');
   assert.deepEqual(deleted.map((e) => e.target).sort(), ['General', 'Text Channels', 'Voice Channels'].sort());
   const firstCategory = deleted.findIndex((e) => e.target.endsWith('Channels'));
   assert.ok(deleted.slice(firstCategory).every((e) => e.target.endsWith('Channels')), 'channels first, then their categories');
-  assert.ok(w.guild.channels.cache.has(general.id), 'the channel the command was used in survives for now');
-  assert.match(r.report, /will be deleted in 1 minute/);
+  assert.ok(w.guild.channels.cache.has(general.id), 'the channel the button was pressed in survives for now');
+  assert.match(c.content, /will be deleted in 1 minute/);
   assert.deepEqual(visibleKeys(w, newcomer), ['#general', 'gate.language']);
 
   t.mock.timers.tick(60_000);
@@ -370,7 +375,7 @@ test('with clean:true a newcomer ends up seeing ONLY gate.language (read-only); 
 test('language members see the gate + exactly their own language; moderators also staff + logs but not adminOnly; admins all', async (t) => {
   const w = await world(t);
   await runSetup(w);
-  await runSetup(w, { clean: true }); // from staff.chat: only layout channels remain
+  await cleanAll(w); // from staff.chat: only layout channels remain
   const { guild, ctx } = w;
   const role = (key) => ctx.role(guild, key);
   const members = {
@@ -421,7 +426,7 @@ test('language members see the gate + exactly their own language; moderators als
 test('moderatorsSeeBothLanguages: true → a moderator sees both language sections', async (t) => {
   const w = await world(t, { config: { staff: { moderatorsSeeBothLanguages: true } } });
   await runSetup(w);
-  await runSetup(w, { clean: true });
+  await cleanAll(w);
   const mod = createMember(w.guild, { roles: [w.ctx.role(w.guild, 'moderator')] });
   const keys = visibleKeys(w, mod);
   for (const lang of LANGS) assert.ok(planKeys(w, (c) => c.lang === lang).every((k) => keys.includes(k)), `sees all of ${lang}`);
@@ -520,7 +525,10 @@ test('clean:true deletes only channels outside the layout: never layout channels
   const oldChat = addChannel(guild, { name: 'old-chat', parent: oldCategory });
 
   const r = await runSetup(w, { channel: staffChat(w), clean: true });
-  const deleted = r.calls.filter((e) => e.op === 'channel.delete');
+  assert.ok(!r.calls.some((e) => e.op === 'channel.delete'), 'nothing is deleted before the confirmation');
+  assert.match(r.report, /0 created · 0 updated · 0 deleted/);
+  const c = await pressButton(w, r);
+  const deleted = c.calls.filter((e) => e.op === 'channel.delete');
   assert.deepEqual(
     deleted.map((e) => e.target).sort(),
     ['General', 'OLD STUFF', 'Text Channels', 'Voice Channels', 'general', 'junk', 'old-chat'].sort(),
@@ -531,8 +539,11 @@ test('clean:true deletes only channels outside the layout: never layout channels
   for (const ch of [ticket, lostTicket, temp, thread]) assert.ok(guild.channels.cache.has(ch.id), `${ch.name} kept`);
   for (const ch of [junk, oldCategory, oldChat]) assert.ok(!guild.channels.cache.has(ch.id), `${ch.name} deleted`);
   assertLayoutIntact(w);
-  assert.match(r.report, /0 created · 0 updated · 7 deleted/);
-  assert.doesNotMatch(r.report, /will be deleted in 1 minute/, 'staff.chat is a layout channel: never deleted');
+  assert.match(c.content, /^🗑️ Deleted \(7\): /, 'the names of what was deleted');
+  for (const name of ['#junk', '#old-chat', '#general', '🔊 General', '📁 OLD STUFF', '📁 Text Channels', '📁 Voice Channels']) {
+    assert.ok(c.content.includes(name), `${name} is named in the result`);
+  }
+  assert.doesNotMatch(c.content, /will be deleted in 1 minute/, 'staff.chat is a layout channel: never deleted');
 
   t.mock.timers.tick(60_000);
   await flushAsync();
@@ -540,16 +551,17 @@ test('clean:true deletes only channels outside the layout: never layout channels
   assert.equal(w.client.calls.count('channel.delete'), deleted.length);
 });
 
-test('clean:true from a channel outside the layout (or a thread in it): that channel is deleted only a minute later', async (t) => {
+test('clean:true + "Delete" in a channel outside the layout (or a thread in it): that channel is deleted only a minute later', async (t) => {
   const w = await world(t);
-  await runSetup(w, { clean: true }); // from #general (deleted later, timers are real here)
+  await runSetup(w, { clean: true }); // from #general: its buttons are never pressed
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const here = addChannel(w.guild, { name: 'setup-here' });
   const thread = createThread(here, { name: 'asking in a thread' });
   const r = await runSetup(w, { channel: thread, clean: true });
+  const c = await pressButton(w, r, { channel: thread });
   assert.ok(w.guild.channels.cache.has(here.id), 'not deleted yet');
-  assert.match(r.report, /🕐 This channel is not part of the layout and will be deleted in 1 minute\./);
-  assert.ok(!r.calls.some((e) => e.op === 'channel.delete' && e.targetId === here.id));
+  assert.match(c.content, /🕐 This channel is not part of the layout and will be deleted in 1 minute\./);
+  assert.ok(!c.calls.some((e) => e.op === 'channel.delete' && e.targetId === here.id));
   t.mock.timers.tick(59_000);
   await flushAsync();
   assert.ok(w.guild.channels.cache.has(here.id), 'still there after 59 s');
@@ -570,6 +582,7 @@ test('clean:true never deletes anything when the channel list could not be read'
   assert.equal(w.guild.channels.cache.size, before);
   assert.match(r.report, /The step "Categories and channels" failed: Service unavailable/);
   assert.match(r.report, /Nothing was deleted: the clean-up was skipped/);
+  assert.deepEqual(reportButtons(r), [], 'no "Delete" button for a list made from an incomplete picture');
   assert.ok(!r.calls.some((e) => e.op === 'channels.setPositions'), 'nothing reordered from an incomplete picture');
   assert.equal(w.g.setup.at, doneAt, 'not marked as a completed setup again');
 });
@@ -589,14 +602,17 @@ test('a layout category that cannot be re-created: its channels are skipped (war
   assert.equal(warnings.length, 2, `create failure + skipped channels, not repeated in pass B:\n${warnings.join('\n')}`);
   assert.match(warnings.join('\n'), /Could not create the category "КОММУНИКАЦИЯ": Missing Permissions/);
   assert.match(warnings.join('\n'), /Skipped the channels of the category "КОММУНИКАЦИЯ"/);
+  const c = await pressButton(w, r);
+  assert.ok(c.calls.some((e) => e.op === 'channel.delete'), 'the clean-up did run');
   const newcomer = createMember(guild, { username: 'newcomer' });
   for (const id of orphanIds) {
     const ch = guild.channels.cache.get(id);
     assert.ok(ch, 'orphaned layout channel is not deleted by clean');
     assert.equal(ch.parentId, null);
     assert.ok(!ch.permissionsFor(newcomer).has(P.ViewChannel), `${ch.name} still hidden from newcomers`);
+    assert.ok(!c.content.includes(ch.name), `${ch.name} is not in the result`);
   }
-  assert.ok(!r.calls.some((e) => e.op === 'channel.delete' && orphanIds.includes(e.targetId)));
+  assert.ok(!c.calls.some((e) => e.op === 'channel.delete' && orphanIds.includes(e.targetId)));
 
   stop();
   await runSetup(w);
@@ -623,7 +639,7 @@ test('fresh server where one category cannot be created: the rest is built, the 
   assertLayoutIntact(w);
 });
 
-test('existing Community server whose rules channel is #general: clean:true moves Community to the layout channels first', async (t) => {
+test('existing Community server whose rules channel is #general: /setup moves Community to the layout channels, then clean can delete it', async (t) => {
   const w = await world(t, {
     guild: { features: [GuildFeature.Community], verificationLevel: GuildVerificationLevel.Low, explicitContentFilter: GuildExplicitContentFilter.AllMembers },
   });
@@ -637,26 +653,41 @@ test('existing Community server whose rules channel is #general: clean:true move
   assert.deepEqual(repoint.keys, ['publicUpdatesChannel', 'rulesChannel']);
   assert.equal(guild.rulesChannelId, ctx.channel(guild, `${LANGS[0]}.rules`).id);
   assert.equal(guild.publicUpdatesChannelId, ctx.channel(guild, 'staff.updates').id);
+  await pressButton(w, r);
   t.mock.timers.tick(60_000);
   await flushAsync();
   assert.ok(!guild.channels.cache.has(general.id), '#general deleted once it is no longer required by Community');
   assert.deepEqual(visibleKeys(w, createMember(guild, {})), ['gate.language']);
 });
 
-test('clean:true keeps a channel Community still requires when Discord refuses to move the rules channel', async (t) => {
+test('clean keeps a channel Community still requires when Discord refuses to move the rules channel (in the list and at "Delete")', async (t) => {
   const w = await world(t, {
     guild: { features: [GuildFeature.Community], verificationLevel: GuildVerificationLevel.Low, explicitContentFilter: GuildExplicitContentFilter.AllMembers },
   });
   const general = w.guild.fake.general;
   w.guild.rulesChannelId = general.id;
   w.guild.publicUpdatesChannelId = general.id;
+  const stop = w.client.calls.failOn('guild.edit', { when: (e) => e.keys.includes('rulesChannel'), code: 50013, times: Infinity });
   await runSetup(w);
-  w.client.calls.failOn('guild.edit', { when: (e) => e.keys.includes('rulesChannel'), code: 50013 });
   const r = await runSetup(w, { clean: true });
-  assert.ok(w.guild.channels.cache.has(general.id));
-  assert.ok(!r.calls.some((e) => e.op === 'channel.delete' && e.targetId === general.id), 'no doomed delete request');
   assert.match(r.report, /Could not move the Community rules \/ updates channel to the new channels: Missing Permissions/);
-  assert.match(r.report, /#general was not deleted: Discord needs it as the Community rules or updates channel\./);
+  assert.match(r.report, /#general is not in the clean-up list: Discord needs it as the Community rules or updates channel\./);
+  const list = r.interaction.response.embeds[0].fields.find((f) => f.name.startsWith('🗑️'));
+  assert.ok(!list.value.includes('#general'), 'not offered for deletion');
+  const c = await pressButton(w, r);
+  assert.ok(w.guild.channels.cache.has(general.id));
+  assert.ok(!c.calls.some((e) => e.op === 'channel.delete' && e.targetId === general.id), 'no doomed delete request');
+
+  // Discord-side change between the list and the click: a listed channel became the rules channel.
+  const oldRules = addChannel(w.guild, { name: 'old-rules' });
+  const r2 = await runSetup(w, { clean: true });
+  w.guild.rulesChannelId = oldRules.id;
+  const c2 = await pressButton(w, r2);
+  assert.ok(w.guild.channels.cache.has(oldRules.id));
+  assert.ok(!c2.calls.some((e) => e.op === 'channel.delete' && e.targetId === oldRules.id), 'no doomed delete request');
+  assert.match(c2.content, /#old-rules was not deleted: Discord needs it as the Community rules or updates channel\./);
+  assert.match(c2.content, /Could not move the Community rules \/ updates channel to the new channels: Missing Permissions/);
+  stop();
 });
 
 // ============================================================================= repair and adoption
@@ -664,7 +695,7 @@ test('clean:true keeps a channel Community still requires when Discord refuses t
 test('store lost: everything is found again by name — nothing created or changed; same-named ru/en copies map to their language', async (t) => {
   const w = await world(t);
   await runSetup(w);
-  await runSetup(w, { clean: true });
+  await cleanAll(w);
   const { guild, ctx, g } = w;
   const before = { roles: { ...g.roles }, channels: { ...g.channels }, categories: { ...g.categories }, invite: g.invite, emojis: { ...g.emojis } };
   Object.assign(g, { roles: {}, channels: {}, categories: {}, invite: null, emojis: {} });
@@ -1043,7 +1074,8 @@ test('a layout change (applied with /refresh) is built by the next /setup: renam
   assert.deepEqual(LANGS.map((lang) => ctx.channel(guild, `${lang}.teammates`).name), ['🔎・тиммейты', '🔎・teammates']);
   assert.deepEqual(r.mutations.filter((e) => e.op === 'channels.create').map((e) => e.args[0].name).sort(), ['🎉・events', '🎉・ивенты']);
   for (const lang of LANGS) assert.equal(ctx.channel(guild, `${lang}.events`).parentId, g.categories[`${lang}.communication`]);
-  assert.deepEqual(r.mutations.filter((e) => e.op === 'channel.delete' && reviews.includes(e.targetId)).length, 2, 'removed channels deleted by clean');
+  const c = await pressButton(w, r);
+  assert.deepEqual(c.mutations.filter((e) => e.op === 'channel.delete' && reviews.includes(e.targetId)).length, 2, 'removed channels deleted by clean');
   for (const lang of LANGS) assert.equal(g.channels[`${lang}.reviews`], undefined, 'forgotten by the store');
   const r2 = await runSetup(w);
   assert.deepEqual(describe(w, r2.mutations), []);
@@ -1054,7 +1086,7 @@ test('the pending self-delete spares a channel that a later /setup adopted as a 
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { guild, ctx, g } = w;
   const general = guild.fake.general;
-  await runSetup(w, { channel: general, clean: true }); // #general: deleted in a minute
+  await pressButton(w, await runSetup(w, { channel: general, clean: true })); // #general: deleted in a minute
   // Meanwhile the owner deletes en.chat and turns #general into it by hand.
   removeChannel(ctx.channel(guild, 'en.chat'));
   general.name = ctx.plan.channels.find((c) => c.key === 'en.chat').name;

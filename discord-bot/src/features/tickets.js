@@ -253,7 +253,8 @@ const S = {
       'Привет, {user}! Спасибо за обращение 💚\n' +
       'Администрация ответит здесь, как только сможет. А пока добавь всё, что поможет разобраться: ' +
       'скриншоты, видео, ссылку на профиль Steam.\n' +
-      'Файлы больше {size} после закрытия тикета не сохраняются, поэтому длинные видео лучше присылать ссылкой (например, на YouTube).\n' +
+      'Файлы больше {size} после закрытия тикета не сохраняются, поэтому длинные видео лучше присылать ссылкой ' +
+      '(например, на YouTube).\n' +
       'Когда вопрос будет решён, нажми **Закрыть тикет**.',
     fieldSubject: 'Тема',
     fieldDetails: 'Описание',
@@ -950,7 +951,7 @@ function transcriptText(ctx, guild, record, { owner, closer, lines, more }) {
   ].join('\n');
 }
 
-/** The transcript as .txt files: 'ticket-0001.txt', or 'ticket-0001-part1.txt', '-part2.txt' … when it is bigger than one upload. */
+/** The transcript as .txt files: 'ticket-0001.txt', or 'ticket-0001-part1.txt', '-part2.txt' … if it is over one upload. */
 function transcriptFiles(text, number) {
   const whole = Buffer.from(text, 'utf8');
   if (whole.length <= UPLOAD_MAX_BYTES) return [{ name: `ticket-${number}.txt`, data: whole }];
@@ -1114,13 +1115,20 @@ async function closeTicket(ctx, channel, record, closer) {
     const text = transcriptText(ctx, guild, record, { owner, closer, lines, more: history.more });
     await saveTranscriptCopy(ctx, number, text);
     uploads.push(...transcriptFiles(text, number), ...attachments.files);
-    Object.assign(summary, { count: lines.length, more: history.more, saved: attachments.files.length, notSaved: attachments.notSaved });
+    Object.assign(summary, {
+      count: lines.length,
+      more: history.more,
+      saved: attachments.files.length,
+      notSaved: attachments.notSaved,
+    });
   }
   const logged = await postToTicketLog(ctx, guild, number, closedLogEmbed(ctx, record, summary), uploads);
   if (!logged && transcriptLimit > 0) {
     // The conversation would be lost for good: keep the ticket and say why.
     closing.delete(channel.id);
-    ctx.log.warn(`[tickets] Ticket #${number} in "${guild.name}" was NOT closed: its transcript could not be posted to the ticket log.`);
+    ctx.log.warn(
+      `[tickets] Ticket #${number} in "${guild.name}" was NOT closed: its transcript could not be posted to the ticket log.`,
+    );
     await channel
       .send({ content: tr(S, record.lang, 'notClosed'), allowedMentions: NO_MENTIONS })
       .catch((err) => ctx.log.warn(`[tickets] Could not post to ticket #${number}: ${err.message}`));

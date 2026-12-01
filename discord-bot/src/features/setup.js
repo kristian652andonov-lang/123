@@ -720,10 +720,25 @@ function isLocked(run, ch) {
   return !!locks && Object.hasOwn(locks, ch.id);
 }
 
+/** Whether a member with only @everyone and the role `roleId` may write, given these overwrites (Discord's algorithm). */
+function roleCanSend(run, overwrites, roleId) {
+  const { guild } = run;
+  const role = guild.roles.cache.get(roleId);
+  if (!role) return false;
+  const base = guild.roles.everyone.permissions.bitfield | role.permissions.bitfield;
+  if (base & PermissionFlagsBits.Administrator) return true;
+  const apply = (bits, id) => {
+    const o = overwrites.find((x) => x.id === id);
+    return o ? (bits & ~o.deny) | o.allow : bits;
+  };
+  return (apply(apply(base, run.roleIds.everyone), roleId) & PermissionFlagsBits.SendMessages) !== 0n;
+}
+
 /**
- * The plan's overwrites with an active /lock kept, exactly as /lock sets it: @everyone may neither
- * write nor start threads, another managed role that would allow writing is switched to deny (its
- * allow would beat the @everyone deny), and the Moderator role may write.
+ * The plan's overwrites with an active /lock kept, exactly as /lock sets it (moderation/channels.js):
+ * @everyone may neither write nor start threads; another managed role that allows any of that is switched
+ * to deny (its allow would beat the @everyone deny; admin and moderator roles are exempt); and the
+ * Moderator role is allowed to write — only where moderators may write without the lock.
  */
 function withLock(run, overwrites) {
   const { everyone, admin, moderator } = run.roleIds;
@@ -734,15 +749,17 @@ function withLock(run, overwrites) {
     if (!o) list.push((o = { id, type: OverwriteType.Role, allow: 0n, deny: 0n }));
     return o;
   };
+  const moderatorWrites = Boolean(moderator) && roleCanSend(run, list, moderator);
   const all = entry(everyone);
   all.allow &= ~LOCK_BITS;
   all.deny |= LOCK_BITS;
   for (const o of list) {
-    if (o.id === everyone || o.id === admin || o.id === moderator || !(o.allow & send)) continue;
-    o.allow &= ~send;
-    o.deny |= send;
+    const allowed = o.allow & LOCK_BITS;
+    if (o.id === everyone || o.id === admin || o.id === moderator || !allowed) continue;
+    o.allow &= ~allowed;
+    o.deny |= allowed;
   }
-  if (moderator) {
+  if (moderatorWrites) {
     const mod = entry(moderator);
     mod.allow |= send;
     mod.deny &= ~send;
@@ -1466,7 +1483,8 @@ async function syncEmojis(run) {
 function warningFields(texts, lang) {
   const chunks = [];
   for (const text of texts) {
-    const line = `• ${truncate(text, 600)}`;
+    // ≤ 900: a line on its own plus the "…and N more" line still fit in one field.
+    const line = `• ${truncate(text, 900)}`;
     const last = chunks[chunks.length - 1];
     if (last && last.text.length + 1 + line.length <= 960) {
       last.text += `\n${line}`;

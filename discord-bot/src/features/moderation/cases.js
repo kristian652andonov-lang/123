@@ -106,7 +106,7 @@ const S = {
     type_unmute: 'Размут',
     type_warn: 'Предупреждение',
     type_unwarn: 'Предупреждение снято',
-    type_clearwarns: 'Предупреждения очищены',
+    type_clearwarns: 'Предупреждения сняты',
     type_purge: 'Сообщения удалены',
     type_lock: 'Канал закрыт',
     type_unlock: 'Канал открыт',

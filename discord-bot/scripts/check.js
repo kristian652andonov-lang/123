@@ -116,7 +116,10 @@ for (const [name, langs] of templates) {
       warnings.push(`Template ${label}.md is missing — the bot will use a minimal fallback text.`);
       continue;
     }
-    const rendered = render(ctx, guild, text, { lang: lang ?? 'en', vars: { user: '<@1>', username: 'Player' } });
+    const rendered = render(ctx, guild, text, {
+      lang: lang ?? 'en',
+      vars: { user: '<@1>', username: 'Player', maxFileSize: lang === 'ru' ? '8 МБ' : '8 MB' },
+    });
     const { title, description } = parseEmbedTemplate(rendered);
     if (rendered.trim().length > 4096 + 260) errors.push(`Template ${label}: longer than an embed allows (4096).`);
     leftovers(text, lang ?? "en", `template ${label}`);

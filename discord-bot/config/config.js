@@ -206,8 +206,11 @@ export default {
   tickets: {
     enabled: true,
     maxOpenPerUser: 1,
-    pingStaff: true, // ping the Moderator role when a ticket is opened
-    transcriptLimit: 500, // max messages saved to ticket-log when a ticket is closed (0 = no transcript file, max 5000)
+    pingStaff: true, // ping the Moderator role when a ticket is opened (at most once per member every 10 minutes)
+    // Messages kept when a ticket is closed (max 5000). They go to #ticket-log and data/transcripts/,
+    // together with the files posted in the ticket (up to 8 MB each). The channel is only deleted
+    // once that copy is in #ticket-log. 0 = keep nothing.
+    transcriptLimit: 500,
   },
 
   // ---------------------------------------------------------------------------
