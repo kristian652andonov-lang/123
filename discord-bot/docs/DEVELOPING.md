@@ -49,7 +49,12 @@ src/index.js            entry: .env → bot.js
 src/bot.js              client, intents, module wiring, interaction router, guild lifecycle
 src/core/*              shared services (see below) — feature modules must not modify these
 src/features/*          feature modules (one file or folder each)
-scripts/check.js        offline validator     test/*.test.js   unit tests
+scripts/check.js        offline validator     test/*.test.js   unit + scenario tests (`npm test`)
+test/helpers/fake-discord.js   in-memory fake Discord (guild/channels/roles/members/interactions with discord.js
+                               semantics, Discord's permission math, real DiscordAPIError codes) — used by most tests
+test/helpers/fake-rest.js      the REAL discord.js Client/Guild/interactions from raw payloads, only client.rest.request
+                               replaced by an in-memory Discord — used by test/moderation.test.js
+test/helpers/*-addons.js, fake-discord-forwards.js, setup-world.js   extra builders for single test files
 ```
 
 ## Feature module contract
@@ -119,7 +124,7 @@ Event listeners registered in `init` must themselves check `message.guild` / `me
 `emojis {name→{id, animated, hash?}}`, `cases []`, `nextCase`, `tempbans {userId→{until, caseId}}`,
 `tickets {next, open{channelId→{userId, number, lang, createdAt, subject, claimedBy?}}}`,
 `tempVoice {channelId→{ownerId, createdAt}}`, `welcomed {userId→['ru','en']}`,
-`meta {iconHash, channelNames{channelId→{wanted, actual}}, locks{channelId→…}}`.
+`meta {iconHash, channelNames{channelId→{wanted, actual}}, locks{channelId→{everyone, moderator, moderatorWrites, roles, members}}}`.
 Global: `ctx.store.data.meta` (`avatarHash`, `homeGuildId`). Always `ctx.store.save()` after mutating.
 The file is written compactly (temp file + fsync + rename, with retries), a `db.json.bak` is refreshed every
 ~10 min, and a damaged `db.json` is recovered from `db.json.tmp` or `db.json.bak` on start.
@@ -285,24 +290,53 @@ in the style of the reference (author = server name + icon, description = render
 Commands (ru localizations): `/ban user reason? duration? delete_messages?` (duration → tempban), `/unban user(autocomplete
 from bans) reason?`, `/kick`, `/softban`, `/mute user duration? reason?` (default `moderation.defaultMuteDuration`, ≤ 28 d),
 `/unmute`, `/warn user reason`, `/warnings user`, `/delwarn case_id`, `/clearwarns user`, `/purge amount user? contains?`,
-`/slowmode seconds channel?`, `/lock channel? reason?`, `/unlock channel? reason?` (restore the plan's state for managed
-channels: readonly channels stay read-only), `/nick user nickname?`, `/case id`, `/modlogs user`, `/userinfo user?`,
-`/serverinfo`, `/say message channel?` (ManageGuild; `\n` → newline; no pings). Hierarchy via `hierarchyError`;
-responses ephemeral unless `moderation.publicResponses`; use `actions.js` for warn/mute/kick/ban.
-Tempban scheduler (every 30 s + on ready): expired `g.tempbans` → unban + case `unban` by the bot; `guildBanRemove`
-clears the entry.
+`/slowmode seconds channel?`, `/lock channel? reason?`, `/unlock channel? reason?`, `/nick user nickname?`, `/case id`,
+`/modlogs user`, `/userinfo user?`, `/serverinfo`, `/say message channel?` (default permission Administrator + runtime
+`ctx.isAdmin`, like /wipe; `\n` → newline; no pings). `/slowmode`, `/lock`, `/unlock` need ModerateMembers (moderators
+have it) plus ViewChannel on the channel. Hierarchy via `hierarchyError` (/delwarn and /clearwarns too, with the 'warn'
+rules: not yourself, not the same or a higher role); responses ephemeral unless `moderation.publicResponses`; use
+`actions.js` for warn/mute/kick/ban.
+`/purge` never deletes pinned messages, the bot's persistent posts (ids in `g.messages` records) or anything in
+`staff.modlog` / `staff.serverlog` / `staff.ticketlog` (refused there, admins included).
+`/lock` refuses layout channels with `readonly` and channels nobody but staff can write in. It denies @everyone
+SendMessages, SendMessagesInThreads, CreatePublicThreads, CreatePrivateThreads; switches every role and member overwrite
+that allows one of them to deny (not the admin/moderator/bot roles, roles with Administrator, staff members or the bot);
+and allows the Moderator role SendMessages only where moderators could already write. Before changing anything it writes
+`g.meta.locks[channelId] = { everyone: {perm: true|false|null}, moderator: {SendMessages: …}, moderatorWrites,
+roles: {id: [perms]}, members: {id: [perms]} }`. `/unlock` gives layout channels the plan's @everyone/Moderator state and
+other channels exactly their state before the lock, gives switched roles/members their allows back, and refuses without a
+lock record (also for channels closed by hand); older records `{ roles: [ids] }` are still undone. (`/setup` keeps a
+locked channel locked — it only checks that the record key exists.)
+Tempban scheduler (every 30 s + on ready): expired `g.tempbans` → unban + case `unban` by the bot, unless the user's latest
+'member banned' audit-log entry was made by someone else (then only the entry is dropped). `guildBanRemove` clears the
+entry, and so does a `guildBanAdd` whose audit-log executor is not the bot. On ready (and when a server becomes available
+again) entries of users who are no longer banned are dropped (one `fetchBan` per entry).
 
 ### automod — `src/features/automod.js`
-`messageCreate` (+ `messageUpdate` for invites/words): skip bots, webhooks, system messages, staff (`ctx.isStaff`),
-`automod.exemptChannels`. Rules in order — blockedWords, antiInvite (allow invites to this guild: own invite code,
-vanity, or `fetchInvite` → same guild id, cached), massMention (> maxMentions unique user+role mentions), antiSpam
-(> maxMessages in perSeconds per user; delete the burst). Action: `delete` (delete + short self-deleting notice + compact
-serverlog entry), `warn` (`warnMember` by the bot), `mute` (`timeoutMember` by the bot, rule duration). First match wins.
+`messageCreate` (+ `messageUpdate` for invites/words): skip this bot, other bots and apps the server installed, webhooks,
+system messages, staff (`ctx.isStaff`), `automod.exemptChannels` and ticket channels (`g.tickets.open[channelId]` or any
+channel in the `tickets` category; threads count as their parent). A message a user-installed app posts for a member
+(`message.interactionMetadata.user`, `authorizingIntegrationOwners.guildId` ≠ this guild) is that member's message
+(punished, named in the notice and the log). Rules in order — antiSpam (> maxMessages in perSeconds per user; EVERY new
+message counts, whatever other rule it breaks; delete the burst minus messages already removed, then quietly remove what
+follows for perSeconds), blockedWords, antiInvite (allow invites to this guild: own invite code, vanity, or `fetchInvite`
+→ same guild id, cached), massMention (> maxMentions unique user+role mentions). blockedWords/antiInvite read the text
+plus forwarded messages (`message.messageSnapshots`: content + embeds) and, for app messages, their embeds; edits (text,
+or an app's embeds) are re-checked for these two. Action: `delete` (delete + short self-deleting notice + compact
+serverlog entry), `warn` (`warnMember` by the bot), `mute` (`timeoutMember(…, { extendOnly: true })` by the bot, rule
+duration; a longer existing mute is kept and the log says "Already muted until …"). Reasons via `localizedReason`
+(case/mod-log/audit log in staffLanguage, DM in the member's language). First match wins. Exports
+`removedByAutomod(messageId)` (true for 2 min after automod deleted it) for serverlog.
 
 ### serverlog — `src/features/serverlog.js`
-To `staff.serverlog`, toggled by `config.logging`: message delete (incl. bulk), edit (with jump link), member join
-(account age, ⚠ if < 7 days) / leave (roles), nickname & role changes, bans/unbans not made by the bot, voice
-join/leave/move (`logging.voice`). Skip bots' messages and the log channels themselves. Language `config.staffLanguage`.
+To `staff.serverlog`, toggled by `config.logging`: message delete (incl. bulk; attachments listed by name under
+"Attachments (no longer available)", never as links), edit (with jump link), member join (account age, ⚠ if < 7 days) /
+leave (roles), nickname & role changes (language roles left out: a language switch makes no entry), bans/unbans not made
+by the bot, voice join/leave/move (`logging.voice`). Skip bots' messages, the log channels themselves, admin-only channels
+(plan `adminOnly`, or a hand-made channel inside an `adminOnly` staff category; a thread counts as its parent, a voice
+channel's text chat as the voice channel; channels not in the cache are skipped; voice entries leave the admin-only side
+out), and messages automod removed (`removedByAutomod` from automod.js; the two modules import each other and only call
+each other at event time). Language `config.staffLanguage`.
 
 ### tickets — `src/features/tickets.js`
 `sync`: panel per language in `<lang>.tickets` (record `panel:tickets:<lang>`), text from

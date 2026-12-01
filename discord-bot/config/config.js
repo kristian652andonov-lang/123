@@ -181,7 +181,8 @@ export default {
   // ---------------------------------------------------------------------------
   automod: {
     enabled: true,
-    // Channels where automod is off, by layout key, e.g. 'ru.mediacontent'.
+    // Channels where automod is off, by layout key, e.g. 'ru.mediacontent' (their threads too).
+    // Ticket channels are always exempt.
     exemptChannels: [],
     antiInvite: { enabled: true, action: 'delete' }, // invites to OTHER servers
     antiSpam: { enabled: true, maxMessages: 6, perSeconds: 5, action: 'mute', duration: '10m' },
@@ -196,7 +197,7 @@ export default {
     messageDeletes: true,
     messageEdits: true,
     joinsAndLeaves: true,
-    memberUpdates: true, // nickname and role changes
+    memberUpdates: true, // nickname and role changes (language switches are not logged)
     voice: false, // voice joins / leaves / moves (noisy on big servers)
   },
 

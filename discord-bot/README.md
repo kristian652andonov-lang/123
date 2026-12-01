@@ -46,9 +46,13 @@ What `/setup` builds, modelled on your reference server:
   Every action gets a numbered case in `#mod-log`, and the member gets a DM in their
   language.
 - **Automod**: blocks invites to other servers, spam, mass mentions and an optional
-  blocked-words list. Staff are never affected.
+  blocked-words list. It also checks forwarded messages and messages members post with
+  their own apps. Staff and ticket channels are never affected, and an automatic mute never
+  shortens a longer one.
 - **Server log**: deleted and edited messages, joins and leaves, nickname and role
-  changes, bans made by hand, and optionally voice activity.
+  changes (language switches are left out), bans made by hand, and optionally voice
+  activity. The admin-only chat and voice are never logged, because moderators can read the
+  log.
 - **Tickets**: a button opens a short form, which creates a private channel with staff.
   Closing it saves a transcript, plus the files posted in it (up to 8 MB each), to `#ticket-log`.
   A copy of the transcript also goes to `data/transcripts/`. If saving fails, the ticket stays
@@ -158,6 +162,7 @@ the bot only works while it's running.
 | Make someone a moderator | give them **🛡️ Moderator**. Like everyone else, they pick a language with the buttons and only see that section. To show moderators both sections, set `staff.moderatorsSeeBothLanguages: true` in `config/config.js` |
 | Add another bot (e.g. a music bot) | give it **both** language roles (🇷🇺 and 🇬🇧) so it can see and join both sections. Bots may hold both. For staff channels, also give it 🛡️ Moderator |
 | Post as the bot | `/say` |
+| Update the bot to a new version | replace the files, but keep `config/`, `content/`, `assets/`, `data/` and `.env`. Start the bot, then run `/setup` once, because permission changes in a new version only reach your server through `/setup` |
 
 ### Commands
 
@@ -173,10 +178,10 @@ the bot only works while it's running.
 | `/mute user [duration] [reason]` | Timeout Members | Discord timeout (`10m`, `1h`, `2d`, `1ч`, `3д`…, max 28 days) |
 | `/unmute user [reason]` | Timeout Members | Remove timeout |
 | `/warn user reason` | Timeout Members | Warning. Automatic mute, kick or ban at 3 / 5 / 7 warnings (configurable) |
-| `/warnings user` · `/delwarn case_id` · `/clearwarns user` | Timeout Members | View, remove or clear warnings |
-| `/purge amount [user] [contains]` | Manage Messages | Delete up to 100 recent messages (pinned ones are kept) |
+| `/warnings user` · `/delwarn case_id` · `/clearwarns user` | Timeout Members | View, remove or clear warnings (not your own, and not those of someone with the same or a higher role) |
+| `/purge amount [user] [contains]` | Manage Messages | Delete up to 100 recent messages. Pinned messages and the bot's panels and info posts are kept. Not available in the log channels |
 | `/slowmode seconds [channel]` | Timeout Members | Slowmode (0 = off) |
-| `/lock [channel] [reason]` · `/unlock …` | Timeout Members | Stop or allow members writing in a channel (staff can still write). Read-only channels (rules, wipe, logs…) can't be locked or opened |
+| `/lock [channel] [reason]` · `/unlock …` | Timeout Members | Stop or allow members writing in a channel, threads included. Moderators can still write where they could before. Read-only channels (rules, wipe, logs…) can't be locked or opened. `/unlock` only undoes a `/lock` and restores exactly what was there |
 | `/nick user [nickname]` | Manage Nicknames | Change or reset a nickname |
 | `/case id` · `/modlogs user` | Timeout Members | Show a case, or a member's history |
 | `/userinfo [user]` · `/serverinfo` | everyone | Info |
