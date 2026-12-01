@@ -44,6 +44,30 @@ export function toDiscordPayload(p, { edit = false } = {}) {
 
 const GONE = new Set([RESTJSONErrorCodes.UnknownMessage, RESTJSONErrorCodes.UnknownChannel]);
 
+// Messages syncMessages deleted itself (id → time). src/bot.js reposts a tracked message when someone
+// deletes it; the bot's own deletions (while replacing a post) must not trigger that, or a repost that
+// keeps failing would loop every few seconds.
+const OWN_DELETION_TTL_MS = 2 * 60 * 1000;
+const ownDeletions = new Map();
+
+function markOwnDeletion(id) {
+  const now = Date.now();
+  for (const [key, at] of ownDeletions) if (now - at > OWN_DELETION_TTL_MS) ownDeletions.delete(key);
+  ownDeletions.set(id, now);
+}
+
+/** True when `messageId` was deleted by syncMessages itself in the last two minutes. */
+export function deletedBySync(messageId) {
+  const at = ownDeletions.get(messageId);
+  return at !== undefined && Date.now() - at <= OWN_DELETION_TTL_MS;
+}
+
+/** Delete our own message (marked first, so the deletion event is recognised). Never throws. */
+async function deleteOwn(message) {
+  markOwnDeletion(message.id);
+  await message.delete().catch(() => {});
+}
+
 async function fetchOrNull(channel, id) {
   try {
     return await channel.messages.fetch(id);
@@ -75,12 +99,15 @@ export async function syncMessages(ctx, guild, key, channel, payloads, { force =
     // The record points to another channel (channel re-created or moved): clean up there.
     const old = guild.channels.cache.get(rec.channelId);
     if (old?.isTextBased()) {
-      for (const id of rec.messageIds ?? []) await old.messages.delete(id).catch(() => {});
+      for (const id of rec.messageIds ?? []) {
+        markOwnDeletion(id);
+        await old.messages.delete(id).catch(() => {});
+      }
     }
   }
 
   if (!payloads.length) {
-    for (const m of existing) if (m) await m.delete().catch(() => {});
+    for (const m of existing) if (m) await deleteOwn(m);
     delete g.messages[key];
     ctx.store.save();
     return { status: 'removed', messages: [] };
@@ -98,7 +125,7 @@ export async function syncMessages(ctx, guild, key, channel, payloads, { force =
     return { status: 'edited', messages: existing };
   }
 
-  for (const m of existing) if (m) await m.delete().catch(() => {});
+  for (const m of existing) if (m) await deleteOwn(m);
   // Record every message as soon as it is sent: if a later send fails, the next sync still knows
   // (and deletes) the parts that were posted, instead of leaving orphaned duplicates behind.
   const record = { channelId: channel.id, messageIds: [], hash: `partial:${hash}` };

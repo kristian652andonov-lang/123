@@ -78,8 +78,10 @@ const BACKUP_EVERY_MS = 10 * 60 * 1000;
  * JSON file store with debounced, crash-safe writes:
  *  - the new content is written to <file>.tmp and fsync'ed, then renamed over <file>
  *    (with retries, because Windows antivirus / indexers can briefly lock the file);
+ *  - if the rename keeps failing, the content is written directly into <file> instead;
  *  - every ~10 minutes the previous good file is copied to <file>.bak;
- *  - on start, a damaged <file> is recovered from <file>.tmp or <file>.bak.
+ *  - on start, a valid <file>.tmp that is newer than <file> (a save whose rename failed) wins, and a
+ *    damaged <file> is recovered from <file>.tmp or <file>.bak. Every save is stamped with `savedAt`.
  * @param {string} file absolute path of the JSON file
  */
 export function createStore(file) {
@@ -91,7 +93,18 @@ export function createStore(file) {
   if (fs.existsSync(file) || fs.existsSync(tmp) || fs.existsSync(bak)) {
     const main = readStoreFile(file);
     let loaded = main;
-    if (!main) {
+    const pending = main ? readStoreFile(tmp) : null;
+    if (pending && (pending.savedAt ?? 0) > (main.savedAt ?? 0)) {
+      // The last save was written to <file>.tmp but could not replace <file> (e.g. a locked file on
+      // Windows): that copy is newer, so use it and move it into place.
+      loaded = pending;
+      log.warn(`Recovered the newest data from ${tmp} (the last save could not replace ${file}).`);
+      try {
+        fs.renameSync(tmp, file);
+      } catch {
+        /* will be written by the next save */
+      }
+    } else if (!main) {
       // The main file is damaged (e.g. power loss during a save): try the newest other copy.
       for (const candidate of [tmp, bak]) {
         loaded = readStoreFile(candidate);
@@ -127,6 +140,7 @@ export function createStore(file) {
   let lastBackup = 0;
 
   function write() {
+    data.savedAt = Date.now();
     const json = JSON.stringify(data);
     const fd = fs.openSync(tmp, 'w');
     try {
@@ -153,8 +167,15 @@ export function createStore(file) {
         pause(40 * (attempt + 1));
       }
     }
-    // Still locked: the complete copy stays in <file>.tmp (used for recovery on the next start).
-    throw lastError;
+    // Rename still refused (some tools block rename/delete but not writing): write the content
+    // directly. If even that fails, the complete copy stays in <file>.tmp and wins on the next start.
+    try {
+      fs.writeFileSync(file, json, 'utf8');
+      fs.rmSync(tmp, { force: true });
+      return;
+    } catch {
+      throw lastError;
+    }
   }
 
   /**

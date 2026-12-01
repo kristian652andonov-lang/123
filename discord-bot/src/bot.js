@@ -7,6 +7,7 @@ import { createContext } from './core/context.js';
 import { loadSettings } from './core/loader.js';
 import { COMMON, tr } from './core/i18n.js';
 import { MODULES } from './features/index.js';
+import { deletedBySync } from './core/messages.js';
 
 /**
  * Exit codes (start.bat relies on them):
@@ -65,6 +66,8 @@ const client = new Client({
   partials: [Partials.Message, Partials.Channel, Partials.GuildMember, Partials.User],
   allowedMentions: { parse: ['users'], repliedUser: false },
   rest: {
+    // Big uploads (ticket files, banners) from a home connection need more than the default 15 s.
+    timeout: 60_000,
     // Discord allows only 2 name/topic changes per channel per 10 minutes. Instead of silently
     // sleeping for up to 10 minutes (freezing /setup), such requests fail with a RateLimitError
     // that the caller turns into a "try again later" warning.
@@ -230,6 +233,8 @@ client.on(Events.GuildCreate, (guild) => {
 
 // A server that was unavailable at startup (or during an outage) is ready now.
 client.on(Events.GuildAvailable, (guild) => {
+  // At startup discord.js emits this for EVERY guild before ClientReady; those are prepared by ClientReady.
+  if (!client.isReady()) return;
   log.info(`Server "${guild.name}" is available again.`);
   prepareGuild(guild).catch((err) => log.error(err));
 });
@@ -252,13 +257,15 @@ function scheduleResync(guild) {
   resyncTimers.set(guild.id, timer);
 }
 client.on(Events.MessageDelete, (message) => {
-  if (message.guild && ctx.isManagedGuild(message.guild) && isTrackedMessage(message.guild, message.id)) {
+  if (!message.guild || !ctx.isManagedGuild(message.guild) || deletedBySync(message.id)) return;
+  if (isTrackedMessage(message.guild, message.id)) {
     scheduleResync(message.guild);
   }
 });
 client.on(Events.MessageBulkDelete, (messages, channel) => {
   const guild = channel?.guild;
-  if (guild && ctx.isManagedGuild(guild) && [...messages.keys()].some((id) => isTrackedMessage(guild, id))) {
+  if (!guild || !ctx.isManagedGuild(guild)) return;
+  if ([...messages.keys()].some((id) => !deletedBySync(id) && isTrackedMessage(guild, id))) {
     scheduleResync(guild);
   }
 });

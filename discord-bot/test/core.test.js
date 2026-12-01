@@ -167,3 +167,38 @@ test('store: flush({ onlyIfPending }) only writes when a save is waiting', () =>
   s.flush({ onlyIfPending: true });
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).guilds['7'].invite, 'abc');
 });
+
+test('store: a newer db.json.tmp left by a failed rename wins over an older db.json (and is moved into place)', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'db.json');
+  fs.writeFileSync(file, JSON.stringify({ version: 1, savedAt: 1000, meta: {}, guilds: { 1: { roles: { ru: 'OLD' } } } }));
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify({ version: 1, savedAt: 2000, meta: {}, guilds: { 1: { roles: { ru: 'NEW' } } } }));
+  assert.equal(createStore(file).guild('1').roles.ru, 'NEW');
+  assert.ok(!fs.existsSync(`${file}.tmp`), 'moved into place');
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).guilds['1'].roles.ru, 'NEW');
+
+  // An OLDER leftover .tmp never replaces newer data.
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify({ version: 1, savedAt: 1500, meta: {}, guilds: { 1: { roles: { ru: 'STALE' } } } }));
+  assert.equal(createStore(file).guild('1').roles.ru, 'NEW');
+});
+
+test('store: when the rename is refused (locked file on Windows), the content is written directly', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'db.json');
+  const s = createStore(file);
+  s.guild('1').invite = 'first';
+  s.flush();
+  const realRename = fs.renameSync;
+  fs.renameSync = () => {
+    throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+  };
+  try {
+    s.guild('1').invite = 'second';
+    s.flush();
+  } finally {
+    fs.renameSync = realRename;
+  }
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).guilds['1'].invite, 'second');
+  assert.ok(!fs.existsSync(`${file}.tmp`));
+  assert.equal(createStore(file).guild('1').invite, 'second');
+});

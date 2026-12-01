@@ -14,7 +14,7 @@ function fakeChannel(id = 'c1') {
   const calls = { send: 0, edit: 0, delete: 0 };
   const makeMsg = (payload) => {
     const msg = {
-      id: `m${++seq}`,
+      id: `${id}:m${++seq}`, // unique across channels, like real Discord ids
       payload,
       async edit(p) {
         calls.edit++;
@@ -56,10 +56,10 @@ function fakeChannel(id = 'c1') {
   return channel;
 }
 
-function setup() {
+function setup(channelId = 'c1') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbot-msg-'));
   const store = createStore(path.join(dir, 'db.json'));
-  const channel = fakeChannel();
+  const channel = fakeChannel(channelId);
   const guild = { id: 'g1', channels: { cache: new Map([[channel.id, channel]]) } };
   return { ctx: { store, log: console }, guild, channel };
 }
@@ -144,4 +144,16 @@ test('a repost that fails part-way records what was posted, so the next sync cle
   channel.send = original; // the problem is fixed
   await syncMessages(ctx, guild, 'k', channel, [{ content: 'text' }, { content: 'banner' }]);
   assert.equal(channel.messages.cache.size, 2, 'the half-posted part was replaced, nothing duplicated');
+});
+
+test('deletions made by syncMessages itself are marked (the auto-repost in bot.js ignores them); others are not', async () => {
+  const { deletedBySync } = await import('../src/core/messages.js');
+  const { ctx, guild, channel } = setup('c-own-deletions');
+  await syncMessages(ctx, guild, 'k', channel, [{ content: 'a' }]);
+  const [oldId] = ctx.store.guild('g1').messages.k.messageIds;
+  await syncMessages(ctx, guild, 'k', channel, [{ content: 'a' }, { content: 'b' }]); // count changed → repost
+  assert.equal(deletedBySync(oldId), true, 'the replaced message was deleted by the bot');
+  const [keep] = ctx.store.guild('g1').messages.k.messageIds;
+  assert.equal(deletedBySync(keep), false, 'a current message is not marked');
+  assert.equal(deletedBySync('someone-else-deleted-this'), false);
 });

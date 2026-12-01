@@ -12,8 +12,8 @@
 # 🌍 Выбор языка • Language selection
 🇷🇺 Привет! Добро пожаловать на {emoji:plaque} **{server}**.
 Выбери язык, чтобы открыть каналы сервера.
-Сменить язык можно в любой момент — просто нажми другую кнопку.
+Сменить язык можно другой кнопкой — не чаще одного раза в 30 секунд.
 
 🇬🇧 Hi! Welcome to {emoji:plaque} **{server}**.
 Choose your language to unlock the server channels.
-You can switch at any time — just press the other button.
+You can switch with the other button — at most once every 30 seconds.
