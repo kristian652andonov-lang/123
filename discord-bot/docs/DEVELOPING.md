@@ -11,7 +11,8 @@ A bilingual (Russian / English) Discord community server for a game-server proje
    and two buttons: 🇷🇺 Русский / 🇬🇧 English. Pressing one gives that language role and
    removes the other — a member can never hold both. Each language role unlocks its own copy
    of the server (categories/channels in that language). Admins (Administrator permission,
-   and the server owner) see everything. Members may switch language any time with the other button.
+   and the server owner) see everything. Members may switch language with the other button: the first pick is
+   immediate; after a change, the next switch is possible 30 s later.
 2. **Server structure** modelled on a reference server (see `config/layout.js`), built by
    `/setup`: roles, categories, channels, permissions, Community mode, invite, emojis, icon.
 3. **Moderation**: ban/tempban/unban/kick/softban/mute/unmute/warn(+thresholds)/warnings/
@@ -92,10 +93,11 @@ Event listeners registered in `init` must themselves check `message.guild` / `me
 | `ctx.client` | discord.js Client |
 | `ctx.config` / `ctx.layout` | current `config/config.js` / `config/layout.js` objects (getters; replaced by `/refresh`) |
 | `ctx.plan` | resolved layout plan (`src/core/layout.js` → `buildPlan`): `{ roles, categories, channels, hubs }` |
-| `ctx.reload()` | re-read config + layout from disk (throws on invalid settings) |
+| `ctx.reload()` | re-read config + layout from disk; resolves with the warnings, throws on invalid settings (old settings kept) |
 | `ctx.store` | JSON store: `ctx.store.guild(guildId)` → mutable state object, then `ctx.store.save()` |
 | `ctx.log` | `{ info, warn, error, debug }` |
-| `ctx.isManagedGuild(guild)` | false for other guilds when `GUILD_ID` is set |
+| `ctx.isManagedGuild(guild)` | the bot's home server only: `GUILD_ID` if set, else the first server where `/setup` completed (`store.data.meta.homeGuildId`, pinned by `ctx.pinHomeGuild(guild)` from `syncAll`); before any setup every server counts |
+| `ctx.pinHomeGuild(guild)` | pin the home server (no-op with `GUILD_ID` or when already pinned) |
 | `ctx.isSetUp(guild)` | `/setup` has completed |
 | `ctx.channel(guild, key)` | channel by layout key (`'gate.language'`, `'ru.rules'`, `'en.voicehub'`, `'staff.modlog'`) or null |
 | `ctx.category(guild, key)` | category by key (`'gate'`, `'ru.information'`, `'staff'`, `'tickets'`) or null |
@@ -107,16 +109,20 @@ Event listeners registered in `init` must themselves check `message.guild` / `me
 | `ctx.isStaff(member)` | admin, Admin/Moderator role, or ModerateMembers permission |
 | `ctx.brandColor()` | embed colour (number) |
 | `ctx.inviteUrl(guild)` | `config.links.discord` or the invite created by `/setup`, or null |
-| `ctx.syncAll(guild)` | runs every module's `sync`; returns array of error strings |
+| `ctx.syncAll(guild)` | runs every module's `sync` (serialized per guild — overlapping calls queue up); returns array of error strings |
 | `ctx.modules` | all feature modules |
 
 ## Store schema (`src/core/store.js → defaultGuildState()`)
 
 `setup {done, at, community}`, `roles {key→id}`, `categories {key→id}`, `channels {key→id}`,
-`messages {recordKey→{channelId, messageIds[], hash}}`, `invite`, `emojis {name→{id, animated}}`,
-`cases []`, `nextCase`, `tempbans {userId→{until, caseId}}`, `tickets {next, open{channelId→{userId, number, lang, createdAt, subject}}}`,
-`tempVoice {channelId→{ownerId, createdAt}}`, `welcomed {userId→['ru','en']}`, `meta {}`.
-Global: `ctx.store.data.meta` (e.g. `avatarHash`). Always `ctx.store.save()` after mutating.
+`messages {recordKey→{channelId, messageIds[], hash}}` (hash `partial:…` while a repost is in progress), `invite`,
+`emojis {name→{id, animated, hash?}}`, `cases []`, `nextCase`, `tempbans {userId→{until, caseId}}`,
+`tickets {next, open{channelId→{userId, number, lang, createdAt, subject, claimedBy?}}}`,
+`tempVoice {channelId→{ownerId, createdAt}}`, `welcomed {userId→['ru','en']}`,
+`meta {iconHash, channelNames{channelId→{wanted, actual}}, locks{channelId→…}}`.
+Global: `ctx.store.data.meta` (`avatarHash`, `homeGuildId`). Always `ctx.store.save()` after mutating.
+The file is written compactly (temp file + fsync + rename, with retries), a `db.json.bak` is refreshed every
+~10 min, and a damaged `db.json` is recovered from `db.json.tmp` or `db.json.bak` on start.
 
 ## Core helpers
 
@@ -133,7 +139,9 @@ Global: `ctx.store.data.meta` (e.g. `avatarHash`). Always `ctx.store.save()` aft
   `toPayloads(ctx, rendered, lang)` (splits on `---` lines / 2000 chars, `{attach:name}` → files),
   `parseEmbedTemplate(text)` → `{ title, description }` (first line `# Title` = embed title), `emojiString`.
 - `core/messages.js`: `syncMessages(ctx, guild, recordKey, channel, payloads, {force})` keeps persistent
-  messages in sync (unchanged → no-op, changed → edit, missing → repost). Payload format:
+  messages in sync (unchanged → no-op, changed → edit, missing → repost; each reposted part is recorded as
+  soon as it is sent, so a failed repost leaves no orphans). `src/bot.js` also reposts automatically: when a
+  message that belongs to a record is deleted, `syncAll` runs 5 s later (debounced per guild). Payload format:
   `{ content?, embeds?, components?, files?: [{ path, name }], allowedMentions? }` — reference attached
   images in embeds as `attachment://<name>`. Also `toDiscordPayload`, `sendTemporary(channel, payload, ms)`,
   `safeDM(user, payload)`.
@@ -149,11 +157,19 @@ Global: `ctx.store.data.meta` (e.g. `avatarHash`). Always `ctx.store.save()` aft
   and permission NAMES (keys of `PermissionFlagsBits`). `layout.staff` is a LIST of categories (category key =
   its `key`, e.g. `'staff'`, `'logs'`); every staff channel key is `'staff.<key>'` whichever category it is in.
   `adminOnly: true` (channel or category) = hidden from everyone incl. moderators (admins bypass overwrites).
+  The gate category denies @everyone ViewChannel (the selector has its own allow), read-only STAFF channels
+  deny the Moderator role ManageMessages + PinMessages (logs are tamper-proof for moderators), and the
+  Moderator role is not mentionable. `validateLayout` errors when the selector is not public and warns about
+  any other channel newcomers would see.
 - `features/moderation/cases.js`: `createCase(ctx, guild, {type, target, moderator, reason, durationMs, expiresAt, channelId, details})`
   (stores + posts to mod-log), `getCase`, `listCases`, `activeWarnings`, `deactivateCase`, `caseEmbed(ctx, case, lang)`,
   `caseTypeLabel`, `notifyUser(ctx, guild, user, {type, reason, durationMs, moderator, warnCount})`, `CASE_TYPES`.
 - `features/moderation/actions.js`: `timeoutMember`, `kickMember`, `banUser` (tempban when `durationMs`),
-  `warnMember` (+ thresholds), `applyWarnThresholds`, `auditReason`. Each DMs first, acts, records a case.
+  `warnMember` (+ thresholds; serialized per member so thresholds are never skipped or doubled),
+  `applyWarnThresholds`, `auditReason`, `reasonFor`, `localizedReason`. A reason is a string or
+  `{ staff, member }` (case/mod-log/audit log in `config.staffLanguage`, DM in the member's language).
+  Kick/ban DM first; a timeout DMs only after Discord accepted it. `timeoutMember(…, { extendOnly: true })`
+  (automatic punishments) returns null without acting when the member is already muted at least as long.
 
 ## Conventions
 
@@ -219,21 +235,33 @@ and `{attach:banner}`), `rules.md`, `verify.md`, `donate.md`, `amnesty.md`, `bec
 
 ### language — `src/features/language.js`
 `sync`: panel in `gate.language` (record `panel:language`): optional banner embed (image `attachment://banner.<ext>`
-from `config.language.panelImage`) + text embed from `content/templates/language-panel.md` (bilingual) + one row
-with buttons `lang:set:ru` / `lang:set:en` (labels/emojis from `config.language.buttons`).
-Button: cooldown 3 s/user; set roles atomically with `member.roles.set([...current without other language roles and
-without @everyone, target])`; ephemeral confirmation in the chosen language with links to its rules/info/chat;
-if `welcome.trigger === 'language'` → `postWelcome(ctx, member, lang)`.
-`init`: `guildMemberUpdate` exclusivity: a non-admin member with ≥ 2 language roles keeps only the newly added one
-(if undeterminable: keep the first in `LANGS` order). `onReady`: `guild.members.fetch()` then the same sweep.
+from `config.language.panelImage`: a key of `config.assets` such as `bannerWide`, or a file name in assets/ — resolved
+like `wipe.image`) + text embed from `content/templates/language-panel.md` (bilingual) + one row with buttons
+`lang:set:ru` / `lang:set:en` (labels/emojis from `config.language.buttons`).
+Button: the first pick is immediate; after a SUCCESSFUL change the member waits 30 s (`COOLDOWN_MS`) before switching
+again (ephemeral "⏳ … in N s", in the language pressed). Pressing the language they already have always gets the
+"already" reply, and a failed change starts no wait. Roles are set atomically with `member.roles.set([...current without
+other language roles and without @everyone, target])`; ephemeral confirmation in the chosen language with links to its
+rules/info/chat channels that exist (missing ones are left out); if `welcome.trigger === 'language'` →
+`postWelcome(ctx, member, lang)`.
+`init`: `guildMemberUpdate` exclusivity: a non-admin, non-bot member with ≥ 2 language roles keeps only the newly added
+one. Every language-role change of a member (these checks and the button's `roles.set`) runs in a per-member queue
+(`guildId:memberId`) and first re-reads the member (`guild.members.fetch({ user, force: true, cache: false })`). If the
+update cannot tell which language is new (old member missing or partial, e.g. right after a restart, or nothing added),
+the newest `AuditLogEvent.MemberRoleUpdate` `$add` of a language role for that member in the last 10 s decides (with a
+partial old member it looks once more after 1.5 s); otherwise the first in `LANGS` order. `onReady`:
+`guild.members.fetch()` then the same sweep (same queue and audit-log rule).
 
 ### welcome — `src/features/welcome.js`
 `init`: `messageCreate` → delete `MessageType.UserJoin` system messages when `welcome.deleteJoinMessages`;
-`guildMemberAdd` → if `welcome.trigger === 'join'` post the welcome in every language's welcome channel (skip bots).
-`export async function postWelcome(ctx, member, lang)`: once per member per language (`g.welcomed`), into
-`<lang>.welcome`: content = mention (if `pingUser`, allowedMentions users:[id]), embed in the style of the reference
-(author = server name + icon, description = rendered `welcome.<lang>.md` with `{user}` `{username}`, image =
-`config.assets.welcome` as attachment, optional avatar thumbnail, colour `welcome.color` ?? brand, timestamp).
+`guildMemberAdd` → if `welcome.trigger === 'join'` post the welcome in every language's welcome channel (skip bots) —
+without the ping above the embed: the newcomer cannot see the welcome channels before picking a language, and a mention
+in a channel they cannot view never notifies.
+`export async function postWelcome(ctx, member, lang, { ping = true } = {})`: once per member per language
+(`g.welcomed`), into `<lang>.welcome`: content = mention (if `pingUser` and `ping`, allowedMentions users:[id]), embed
+in the style of the reference (author = server name + icon, description = rendered `welcome.<lang>.md` with `{user}`
+`{username}` filled in after render, image = `config.assets.welcome` as attachment, thumbnail = member avatar
+(`showAvatar`) or `config.assets.welcomeThumbnail`, colour `welcome.color` ?? brand, timestamp).
 
 ### moderation — `src/features/moderation/` (index.js + any extra files; NOT cases.js/actions.js)
 Commands (ru localizations): `/ban user reason? duration? delete_messages?` (duration → tempban), `/unban user(autocomplete
