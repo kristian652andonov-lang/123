@@ -110,10 +110,14 @@ test('store: defaults, save/flush, reload, migration and corrupt-file recovery',
   assert.ok(fs.readdirSync(dir).some((f) => f.startsWith('db.json.corrupt-')));
 });
 
-test('shipped config validates (placeholders only produce warnings)', () => {
+test('shipped config validates (the missing server IP is only a warning)', () => {
   const { errors, warnings } = validateConfig(config);
   assert.deepEqual(errors, []);
-  assert.ok(warnings.some((w) => w.includes('placeholder')));
+  assert.ok(warnings.some((w) => w.includes('no address yet')), warnings.join(' | '));
+  const withIp = validateConfig({ ...config, servers: [{ name: 'Plaque Rust', address: '1.2.3.4:28015' }] });
+  assert.ok(!withIp.warnings.some((w) => w.includes('no address yet') || w.includes('/wipe')));
+  assert.ok(validateConfig({ ...config, servers: [{ name: 'X', address: 'play.example.com' }] }).warnings.some((w) => w.includes('placeholder')));
+  assert.ok(validateConfig({ ...config, wipe: { ...config.wipe, ping: 'all' } }).errors.some((e) => e.includes('wipe.ping')));
 });
 
 test('config validation catches common mistakes', () => {

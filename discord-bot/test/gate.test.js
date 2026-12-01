@@ -125,12 +125,51 @@ test('moderatorsSeeBothLanguages: true lets moderators see both sections', () =>
   assert.ok(v.some((k) => k.startsWith('ru.')) && v.some((k) => k.startsWith('en.')));
 });
 
-test('staff and ticket categories are hidden from regular members', () => {
-  for (const key of ['staff', 'tickets']) {
+test('staff, logs and ticket categories are hidden from regular members', () => {
+  for (const key of ['staff', 'logs', 'tickets']) {
     const cat = plan.categories.find((c) => c.key === key);
+    assert.ok(cat, `category ${key} exists`);
     for (const roles of [[], ['ru'], ['en']]) assert.ok(!has(effective(plan, cat, roles), P.ViewChannel), `${key} ${roles}`);
     assert.ok(has(effective(plan, cat, ['moderator']), P.ViewChannel));
   }
+});
+
+test('staff area: moderators see staff chats/commands/voice, but not admin-only channels', () => {
+  const staffKeys = keysWhere((c) => c.scope === 'staff');
+  for (const key of ['staff.announcements', 'staff.chat', 'staff.commands', 'staff.voice', 'staff.meeting', 'staff.modlog']) {
+    assert.ok(staffKeys.includes(key), `${key} exists`);
+  }
+  const mod = visible(plan, ['moderator', 'en']);
+  for (const key of ['staff.chat', 'staff.commands', 'staff.voice', 'staff.meeting', 'staff.announcements']) assert.ok(mod.includes(key), key);
+  for (const key of ['staff.adminchat', 'staff.adminvoice']) {
+    assert.ok(!mod.includes(key), `${key} hidden from moderators`);
+    assert.ok(visible(plan, ['admin']).includes(key), `${key} visible to admins`);
+    assert.ok(!visible(plan, ['ru']).includes(key));
+  }
+  // Moderators can talk in staff-chat and staff-commands, but only read staff-announcements.
+  const find = (k) => plan.channels.find((c) => c.key === k);
+  assert.ok(has(effective(plan, find('staff.chat'), ['moderator']), P.SendMessages));
+  assert.ok(has(effective(plan, find('staff.commands'), ['moderator']), P.SendMessages));
+  assert.ok(!has(effective(plan, find('staff.announcements'), ['moderator']), P.SendMessages));
+  assert.ok(has(effective(plan, find('staff.voice'), ['moderator']), P.Connect));
+});
+
+test('wipe channels: one per language, read-only for members', () => {
+  for (const lang of ['ru', 'en']) {
+    const ch = plan.channels.find((c) => c.key === `${lang}.wipe`);
+    assert.ok(ch, `${lang}.wipe exists`);
+    const perms = effective(plan, ch, [lang]);
+    assert.ok(has(perms, P.ViewChannel) && has(perms, P.ReadMessageHistory));
+    assert.ok(!has(perms, P.SendMessages), 'members cannot write in the wipe channel');
+    assert.ok(!has(effective(plan, ch, [lang === 'ru' ? 'en' : 'ru']), P.ViewChannel), 'other language cannot see it');
+  }
+});
+
+test('the older single-category staff layout is still accepted', () => {
+  const legacy = { ...layout, staff: { name: 'STAFF', channels: [{ key: 'chat', name: 'staff-chat' }] } };
+  const p = buildPlan(legacy, config);
+  const cat = p.categories.find((c) => c.key === 'staff');
+  assert.equal(cat.channels[0].key, 'staff.chat');
 });
 
 test('every channel hides itself explicitly (no reliance on base permissions), except the selector', () => {

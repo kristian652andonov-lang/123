@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { render, toPayloads, parseEmbedTemplate, emojiString } from '../src/core/template.js';
+import { render, toPayloads, parseEmbedTemplate, emojiString, fillVars } from '../src/core/template.js';
 
 function fakeCtx(overrides = {}) {
   const channels = { 'ru.rules': { id: '111' }, 'en.rules': { id: '222' }, 'gate.language': { id: '333' } };
@@ -63,4 +63,24 @@ test('parseEmbedTemplate takes "# Title" as the embed title', () => {
   assert.deepEqual(parseEmbedTemplate('# Hello\nbody\nmore'), { title: 'Hello', description: 'body\nmore' });
   assert.deepEqual(parseEmbedTemplate('no title'), { title: null, description: 'no title' });
   assert.equal(parseEmbedTemplate(`# ${'t'.repeat(300)}`).title.length, 256);
+});
+
+test('lines using an EMPTY link are hidden; unknown link keys stay visible', () => {
+  const ctx = fakeCtx({ config: { links: { store: 'https://plaquerust.xyz/', vk: '' } } });
+  const out = render(ctx, guild, 'Store: {link:store}\nVK: {link:vk}\nTypo: {link:vkk}\nend', { lang: 'en' });
+  assert.equal(out, 'Store: https://plaquerust.xyz/\nTypo: {link:vkk}\nend');
+});
+
+test('{servers} skips servers without an address', () => {
+  const ctx = fakeCtx({ config: { servers: [{ name: 'A', address: '' }, { name: 'B', address: '1.2.3.4:28015' }] } });
+  assert.equal(render(ctx, guild, '{servers}', { lang: 'en' }), 'B | connect 1.2.3.4:28015 📶');
+});
+
+test('fillVars: one pass (no placeholder injection) and empty values drop their line', () => {
+  const out = fillVars('Code: {promocode}\n{note}\nIP: {ip}\nkeep {other}', {
+    promocode: '{invite}{note}',
+    note: '',
+    ip: '1.2.3.4',
+  });
+  assert.equal(out, 'Code: {invite}{note}\nIP: 1.2.3.4\nkeep {other}');
 });

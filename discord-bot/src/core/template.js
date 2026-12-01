@@ -104,6 +104,18 @@ export function emojiString(ctx, guild, name) {
  */
 export function render(ctx, guild, text, { lang = 'en', vars = {} } = {}) {
   const cfg = ctx.config;
+  // A link that exists in config.links but is empty means "I don't have this": drop every line
+  // that uses it (a missing key is a typo and stays visible as {link:x} so it gets noticed).
+  const links = cfg.links ?? {};
+  const kept = String(text)
+    .split('\n')
+    .filter((line) => {
+      for (const m of line.matchAll(/\{link:([^{}\s]+)\}/g)) {
+        if (Object.prototype.hasOwnProperty.call(links, m[1]) && !links[m[1]]) return false;
+      }
+      return true;
+    })
+    .join('\n');
   const replaceOnce = (input) =>
     String(input).replace(/\{(\w+)(?::([^{}\s]+))?\}/g, (match, kind, arg) => {
       switch (kind) {
@@ -131,6 +143,7 @@ export function render(ctx, guild, text, { lang = 'en', vars = {} } = {}) {
           return arg ? emojiString(ctx, guild, arg) : match;
         case 'servers':
           return (cfg.servers ?? [])
+            .filter((s) => s?.address)
             .map((s) =>
               String(cfg.serverLine ?? '{name} | connect {address}')
                 .replace(/\{name\}/g, s.name ?? '')
@@ -143,7 +156,23 @@ export function render(ctx, guild, text, { lang = 'en', vars = {} } = {}) {
       }
     });
   // Two passes so placeholders produced by {servers} (e.g. {emoji:signal}) are resolved too.
-  return replaceOnce(replaceOnce(text));
+  return replaceOnce(replaceOnce(kept));
+}
+
+/**
+ * Fill {name} placeholders from `vars` in ONE pass — inserted values are never scanned again,
+ * so user input (a promocode, a nickname…) cannot smuggle in other placeholders.
+ * A line that uses a var whose value is '' / null / undefined is removed entirely
+ * (e.g. an optional {note} line). Placeholders not in `vars` are left untouched.
+ */
+export function fillVars(text, vars = {}) {
+  const has = (k) => Object.prototype.hasOwnProperty.call(vars, k);
+  const empty = (k) => has(k) && (vars[k] === '' || vars[k] === null || vars[k] === undefined);
+  return String(text)
+    .split('\n')
+    .filter((line) => ![...line.matchAll(/\{(\w+)\}/g)].some(([, k]) => empty(k)))
+    .join('\n')
+    .replace(/\{(\w+)\}/g, (m, k) => (has(k) && !empty(k) ? String(vars[k]) : m));
 }
 
 /**

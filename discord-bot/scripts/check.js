@@ -102,6 +102,7 @@ const templates = [
   ['language-panel', [null]],
   ['welcome', LANGS],
   ['tickets-panel', LANGS],
+  ['wipe', LANGS],
 ];
 for (const [name, langs] of templates) {
   for (const lang of langs) {
@@ -130,6 +131,16 @@ for (const [key, name] of Object.entries(config.assets ?? {})) {
   } else {
     warnings.push(`assets.${key} ("${name}") not found in assets/ — that picture will be skipped. See assets/README.md.`);
   }
+}
+if (config.language?.panelImage) {
+  const panel = resolveAsset(config.assets?.[config.language.panelImage] ?? config.language.panelImage);
+  if (panel) ok(`language panel image: ${path.relative(PATHS.root, panel)}`);
+  else warnings.push(`language.panelImage ("${config.language.panelImage}") not found in assets/ — the panel will show without a picture.`);
+}
+if (config.wipe?.image) {
+  const wipeImg = resolveAsset(config.assets?.[config.wipe.image] ?? config.wipe.image);
+  if (wipeImg) ok(`wipe image: ${path.relative(PATHS.root, wipeImg)}`);
+  else warnings.push(`wipe.image ("${config.wipe.image}") not found in assets/ — wipe posts will have no picture.`);
 }
 const emojis = listEmojiAssets();
 for (const e of emojis) {

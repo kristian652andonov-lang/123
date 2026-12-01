@@ -8,5 +8,6 @@ import automod from './automod.js';
 import serverlog from './serverlog.js';
 import tickets from './tickets.js';
 import tempvoice from './tempvoice.js';
+import wipe from './wipe.js';
 
-export const MODULES = [setup, content, language, welcome, moderation, automod, serverlog, tickets, tempvoice];
+export const MODULES = [setup, content, language, welcome, moderation, automod, serverlog, tickets, tempvoice, wipe];

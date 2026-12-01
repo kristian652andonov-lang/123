@@ -35,10 +35,18 @@ export function validateConfig(config) {
   if (!Array.isArray(config.servers)) errors.push('servers must be a list.');
   else {
     config.servers.forEach((s, i) => {
-      if (!s?.name || !s?.address) errors.push(`servers[${i}] needs both name and address.`);
+      if (!s?.name) errors.push(`servers[${i}] needs a name.`);
+      if (!s?.address) warnings.push(`servers[${i}] ("${s?.name ?? '?'}") has no address yet — put your server IP in config/config.js (it is hidden from the info posts until then).`);
       if (/example\.com/i.test(String(s?.address))) warnings.push(`servers[${i}] address is still a placeholder (${s.address}).`);
     });
   }
+
+  const wipe = config.wipe ?? {};
+  if (wipe.ping && !['everyone', 'here', 'none'].includes(wipe.ping)) errors.push(`wipe.ping must be 'everyone', 'here' or 'none'.`);
+  if (!wipe.serverIp && !(config.servers ?? []).some((s) => s?.address)) {
+    warnings.push('No server IP for /wipe yet — set wipe.serverIp or a server address in config/config.js (or type it in /wipe each time).');
+  }
+  if (!config.links?.store) warnings.push('links.store is empty — /wipe posts will have no store link.');
 
   const welcome = config.welcome ?? {};
   if (welcome.trigger && !['language', 'join'].includes(welcome.trigger)) {

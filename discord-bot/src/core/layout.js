@@ -21,9 +21,19 @@ export const TYPE_FALLBACK = { announcement: 'text', forum: 'text', stage: 'voic
 /** Channel keys the bot itself uses (per language unless prefixed). */
 export const BOT_CHANNEL_KEYS = {
   required: ['gate.language'],
-  perLanguage: ['welcome', 'rules', 'info', 'tickets', 'voicehub'],
-  staff: ['staff.modlog', 'staff.serverlog', 'staff.ticketlog'],
+  perLanguage: ['welcome', 'rules', 'info', 'tickets', 'voicehub', 'wipe'],
+  staff: ['staff.chat', 'staff.modlog', 'staff.serverlog', 'staff.ticketlog'],
 };
+
+/**
+ * Staff categories from config/layout.js. `staff` is a list of categories; the older
+ * single-category form `{ name, channels }` is still accepted (as category 'staff').
+ */
+export function staffCategories(layout) {
+  const staff = layout?.staff;
+  if (!staff) return [];
+  return Array.isArray(staff) ? staff : [{ key: 'staff', ...staff }];
+}
 
 const SEND_PERMS = ['SendMessages', 'SendMessagesInThreads', 'CreatePublicThreads', 'CreatePrivateThreads'];
 
@@ -51,8 +61,10 @@ function ow(target, allow = [], deny = []) {
 }
 
 /** Who can see a category/channel. */
-function visibility({ everyone, lang, staffOnly }, moderatorsSeeBoth) {
+function visibility({ everyone, lang, staffOnly, adminOnly }, moderatorsSeeBoth) {
   if (everyone) return [ow('everyone', ['ViewChannel', 'ReadMessageHistory'])];
+  // Admins bypass overwrites (Administrator), so hiding from everyone = admins only.
+  if (adminOnly) return [ow('everyone', [], ['ViewChannel'])];
   if (staffOnly) return [ow('everyone', [], ['ViewChannel']), ow('moderator', ['ViewChannel', 'ReadMessageHistory'])];
   const list = [ow('everyone', [], ['ViewChannel']), ow(lang, ['ViewChannel', 'ReadMessageHistory'])];
   if (moderatorsSeeBoth) list.push(ow('moderator', ['ViewChannel', 'ReadMessageHistory']));
@@ -88,6 +100,7 @@ function channelPlan(def, { scope, lang, categoryKey, where, moderatorsSeeBoth }
     locked: !!def.locked,
     tempVoiceHub: !!def.tempVoiceHub,
     everyone: !!where.everyone,
+    adminOnly: !!where.adminOnly,
     userLimit: Number.isInteger(def.userLimit) ? def.userLimit : null,
     categoryKey,
     overwrites: channelOverwrites(def, where, moderatorsSeeBoth),
@@ -178,17 +191,27 @@ export function buildPlan(layout, config) {
     }
   }
 
-  // ---- Staff.
-  categories.push({
-    key: 'staff',
-    name: pickLang(layout?.staff?.name ?? 'STAFF', 'en'),
-    scope: 'staff',
-    lang: null,
-    overwrites: visibility({ staffOnly: true }, moderatorsSeeBoth),
-    channels: (layout?.staff?.channels ?? []).map((def) =>
-      channelPlan(def, { scope: 'staff', lang: null, categoryKey: 'staff', where: { staffOnly: true }, moderatorsSeeBoth }),
-    ),
-  });
+  // ---- Staff categories (Admin + Moderator; `adminOnly` channels/categories: Admin only).
+  // Every staff channel key is 'staff.<key>', whichever staff category it is in.
+  for (const def of staffCategories(layout)) {
+    const catWhere = def.adminOnly ? { adminOnly: true } : { staffOnly: true };
+    categories.push({
+      key: def.key,
+      name: pickLang(def.name ?? 'STAFF', 'en'),
+      scope: 'staff',
+      lang: null,
+      overwrites: visibility(catWhere, moderatorsSeeBoth),
+      channels: (def.channels ?? []).map((ch) =>
+        channelPlan(ch, {
+          scope: 'staff',
+          lang: null,
+          categoryKey: def.key,
+          where: ch.adminOnly || def.adminOnly ? { adminOnly: true } : { staffOnly: true },
+          moderatorsSeeBoth,
+        }),
+      ),
+    });
+  }
 
   // ---- Tickets (channels are created on demand by the tickets module).
   categories.push({
@@ -225,6 +248,7 @@ export function validateLayout(layout, config) {
   }
   const seenCat = new Set();
   for (const cat of plan.categories) {
+    if (!cat.key || !/^[a-z0-9_.-]+$/i.test(cat.key)) errors.push(`Every category needs a key of letters/digits (got "${cat.key}").`);
     if (seenCat.has(cat.key)) errors.push(`Duplicate category key "${cat.key}".`);
     seenCat.add(cat.key);
     if (!cat.name || cat.name.length > 100) errors.push(`Category "${cat.key}" needs a name of 1-100 characters.`);

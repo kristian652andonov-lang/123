@@ -47,33 +47,48 @@ export default {
   },
 
   // ---------------------------------------------------------------------------
-  //  LINKS — used in content/*.md as {link:NAME}
-  //  ⚠ Replace the example.com placeholders with your real links!
+  //  LINKS — used in the posts as {link:NAME}, and by /wipe.
+  //  A link set to '' (empty) is hidden: the whole line that uses it disappears.
   // ---------------------------------------------------------------------------
   links: {
-    store: 'https://store.example.com/',
-    vk: 'https://vk.com/example',
-    tiktok: 'https://www.tiktok.com/@example',
-    site: 'https://example.com/',
-    siteMirror: 'https://ru.example.com/',
+    store: 'https://plaquerust.xyz/', // your website / store (shown by /wipe too)
+    site: 'https://plaquerust.xyz/',
+    siteMirror: '', // e.g. a mirror for Russia — empty = line hidden
+    vk: '', // e.g. 'https://vk.com/plaquerust' — empty = line hidden
+    tiktok: '', // e.g. 'https://www.tiktok.com/@plaquerust' — empty = line hidden
     // Your Discord invite / vanity link. Leave empty ('') to use the permanent
     // invite the bot creates automatically during /setup.
     discord: '',
   },
 
   // ---------------------------------------------------------------------------
-  //  GAME SERVERS — listed in the info posts by {servers}
+  //  GAME SERVERS — listed in the info posts ("How to connect?") by {servers}.
+  //  A server without an address is not shown. Add as many as you like:
+  //    { name: 'Plaque Rust — Build', address: '123.45.67.89:28016' },
   // ---------------------------------------------------------------------------
-  // ⚠ Placeholders — put your real server names and connect addresses here.
   servers: [
-    { name: 'Plaque Rust — Main X2', address: 'main.example.com' },
-    { name: 'Plaque Rust — Build & Creative', address: 'build.example.com' },
-    { name: 'Plaque Rust — PvE X5', address: 'pve.example.com' },
-    { name: 'Plaque Rust — Battlefield & AimTrain', address: 'battlefield.example.com' },
-    { name: 'Plaque Rust — Classic', address: 'classic.example.com' },
+    // ⚠ Put your server's IP (or domain) and port here, e.g. '123.45.67.89:28015'.
+    { name: 'Plaque Rust', address: '' },
   ],
   // How one server line looks. Placeholders: {name} {address} and any {emoji:...}
   serverLine: '{name} | connect {address} {emoji:signal}',
+
+  // ---------------------------------------------------------------------------
+  //  WIPE ANNOUNCEMENTS — /wipe promocode:… (admins only)
+  //  Posts in every language's wipe channel. Text: content/templates/wipe.ru.md / wipe.en.md
+  //  The post shows: the promocode, the server IP, the store link (links.store) and
+  //  the Discord link (links.discord, or the invite made by /setup).
+  // ---------------------------------------------------------------------------
+  wipe: {
+    // Server IP shown in the wipe post. Empty = the address of the first server above.
+    // (Admins can also type a different IP in /wipe for one post.)
+    serverIp: '',
+    // Who gets pinged: 'everyone' (everyone who can see that wipe channel), 'here' (only
+    // people online) or 'none'.
+    ping: 'everyone',
+    // Picture under the post: a name from `assets` below (or a file in assets/); null = none.
+    image: 'bannerWide',
+  },
 
   // ---------------------------------------------------------------------------
   //  EMOJIS — {emoji:NAME} in texts. If you put NAME.png into assets/emojis/,

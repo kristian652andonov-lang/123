@@ -13,13 +13,15 @@ What `/setup` builds, modelled on your reference server:
   # 👋・𝙒𝙀𝙇𝘾𝙊𝙈𝙀  # 🌠・𝙑𝙀𝙍𝙄𝙁𝙔-𝙏𝘼𝙂  # 💰・𝘿𝙊𝙉𝘼𝙏   (per language)
 𝐅𝐄𝐄𝐃𝐁𝐀𝐂𝐊              # 📩│создание-тикета        (ticket button)
 💎 The amnesty 💎      # ⭐амнистия
-ИНФОРМАЦИЯ             📢 объявления · blog · вакансии, # правила, # информация (auto info post),
-                       # достижения-и-рекорды, # стать-медиа
+ИНФОРМАЦИЯ             📢 объявления · ☢️ вайп (/wipe posts) · blog · вакансии, # правила,
+                       # информация (auto info post), # достижения-и-рекорды, # стать-медиа
 КОММУНИКАЦИЯ           # chat, 💡 ваши-идеи (forum), # медиа-контент, # поиск-тиммейтов, # отзывы, # bot-command
 СВОБОДНЫЕ КАНАЛЫ       🎙 Трибуна, 🔊 Chillzone #1-3, 🔒 ========, 🔊 Комната ожидания
 СОЗДАНИЕ КАНАЛА        🔊 ➕ Создание каналов      (join → get your own voice channel)
 … the same again in English for English speakers …
-🛡️ STAFF               staff-chat, mod-log, server-log, ticket-log, discord-updates
+🛡️ STAFF               staff-announcements, staff-chat, staff-commands (bot commands), 👑 admin-chat,
+                       🔊 Staff Voice, 🔊 Staff Meeting, 🔊 👑 Admin Voice      (👑 = admins only)
+📜 LOGS                mod-log, server-log, ticket-log, discord-updates
 ```
 
 ## Features
@@ -29,6 +31,13 @@ What `/setup` builds, modelled on your reference server:
 - **Info posts**: the bot posts and updates the info channel of each language: social
   links, how to connect to your game servers, your Discord invite card, and your banner.
   Rules and the other info channels work the same way, written as simple text files.
+- **Wipe announcements**: `/wipe promocode:…` (admins only) posts "the server has wiped",
+  with the promocode for your website, the server IP, the store link and the Discord link,
+  in the ☢️ wipe channel of each language. Only the bot posts there. You see a preview first,
+  because the post pings everyone. The IP and links come from `config/config.js`.
+- **Staff area**: staff announcements, staff chat, a staff-commands channel for bot
+  commands, staff voice channels, and an admin-only chat and voice channel. A separate
+  logs category holds all the bot's logs.
 - **Custom welcome messages**: Discord's "X joined the server" messages are removed. A
   cute welcome embed with your picture is posted instead, in the member's language.
 - **Moderation**: ban (also temporary), unban, kick, softban, mute, unmute, warn (with
@@ -76,8 +85,11 @@ extract it, and open the `discord-bot` folder.
 - Your Plaque Rust logo, banners and backpack mascot are already in **`assets/`**.
   [`assets/README.md`](assets/README.md) says which picture appears where and how to
   swap one.
-- Open **`config/config.js`** (Notepad is fine) and put in your real links (store, VK,
-  TikTok, website) and your game servers (name + connect address).
+- Open **`config/config.js`** (Notepad is fine) and fill in:
+  - **your server's IP**: `servers` → `address`, e.g. `'123.45.67.89:28015'`. The info post
+    ("How to connect?") and `/wipe` both use it.
+  - your links: the store and website are already `https://plaquerust.xyz/`. Add VK or
+    TikTok if you have them. An empty link (`''`) hides its line.
 - The texts live in **`content/`**:
   - `content/channels/ru/info.md` / `content/channels/en/info.md`: the info posts.
   - `rules.md` and the other files: rules, donate, verify-tag, amnesty, become-media.
@@ -118,8 +130,9 @@ the bot only works while it's running.
 
 | You want to… | Do this |
 |---|---|
-| Change a text (info, rules, welcome, panels) | edit the file in `content/`, then `/refresh` |
-| Change links or game servers | edit `config/config.js`, then `/refresh` |
+| Announce a wipe | `/wipe promocode:CODE` → check the preview → **Post** |
+| Change a text (info, rules, welcome, wipe post, panels) | edit the file in `content/`, then `/refresh` |
+| Change links, the server IP or game servers | edit `config/config.js`, then `/refresh` |
 | Rename / add / remove channels | edit `config/layout.js`, then `/setup` |
 | Change pictures | replace the file in `assets/`, then `/refresh` (`/setup` for icon and emojis) |
 | Post as the bot | `/say` |
@@ -130,6 +143,7 @@ the bot only works while it's running.
 |---|---|---|
 | `/setup [clean]` | Admin | Builds or repairs the whole server. Safe to run again. |
 | `/refresh` | Admin | Re-reads the config and texts, and updates all posts and panels |
+| `/wipe promocode [server_ip] [note]` | Admin | Wipe announcement in every wipe channel: promocode, server IP, store and Discord links. Shows a preview first. `server_ip` overrides the IP from the config for this one post |
 | `/ban user [reason] [duration] [delete_messages]` | Ban Members | Ban. With a `duration` (e.g. `7d`) the ban is temporary |
 | `/unban user [reason]` | Ban Members | Unban (start typing a name to pick from the ban list) |
 | `/kick user [reason]` | Kick Members | Kick |

@@ -67,6 +67,14 @@ export default {
       name: { ru: 'ИНФОРМАЦИЯ', en: 'INFORMATION' },
       channels: [
         { key: 'announcements', type: 'announcement', readonly: true, name: { ru: '🔔・объявления', en: '🔔・announcements' } },
+        // used by the bot (/wipe posts here; only the bot and admins can write)
+        {
+          key: 'wipe',
+          type: 'announcement',
+          readonly: true,
+          name: { ru: '☢️・вайп', en: '☢️・wipe' },
+          topic: { ru: 'Вайпы, промокоды и IP сервера', en: 'Wipes, promocodes and the server IP' },
+        },
         { key: 'blog', type: 'announcement', readonly: true, name: '🛠・blog' },
         { key: 'vacancies', type: 'announcement', readonly: true, name: { ru: '📑・вакансии', en: '📑・vacancies' } },
         { key: 'rules', readonly: true, name: { ru: '📕・правила', en: '📕・rules' } }, // used by the bot
@@ -110,18 +118,44 @@ export default {
   ],
 
   // ---------------------------------------------------------------------------
-  //  STAFF ONLY (Admin + Moderator)
+  //  STAFF ONLY — a list of categories. Admin + Moderator see them;
+  //  `adminOnly: true` (on a channel or a whole category) = only Admins.
+  //  Staff channel keys must be unique across all staff categories.
   // ---------------------------------------------------------------------------
-  staff: {
-    name: '🛡️ STAFF',
-    channels: [
-      { key: 'chat', name: '💬・staff-chat' },
-      { key: 'modlog', readonly: true, name: '🛡・mod-log' }, // used by the bot
-      { key: 'serverlog', readonly: true, name: '📜・server-log' }, // used by the bot
-      { key: 'ticketlog', readonly: true, name: '🎫・ticket-log' }, // used by the bot
-      { key: 'updates', readonly: true, name: '📢・discord-updates' }, // Discord's own Community updates
-    ],
-  },
+  staff: [
+    {
+      key: 'staff',
+      name: '🛡️ STAFF',
+      channels: [
+        {
+          key: 'announcements',
+          readonly: true,
+          name: '📢・staff-announcements',
+          topic: 'News for the team — only admins can post here',
+        },
+        { key: 'chat', name: '💬・staff-chat', topic: 'Team chat' }, // used by the bot (/setup report)
+        {
+          key: 'commands',
+          name: '🤖・staff-commands',
+          topic: 'Commands for this bot and other bots — please keep chatting in staff-chat',
+        },
+        { key: 'adminchat', adminOnly: true, name: '👑・admin-chat', topic: 'Admins only' },
+        { key: 'voice', type: 'voice', name: '│🛡️ Staff Voice' },
+        { key: 'meeting', type: 'voice', name: '│📋 Staff Meeting' },
+        { key: 'adminvoice', type: 'voice', adminOnly: true, name: '│👑 Admin Voice' },
+      ],
+    },
+    {
+      key: 'logs',
+      name: '📜 LOGS',
+      channels: [
+        { key: 'modlog', readonly: true, name: '🛡・mod-log' }, // used by the bot
+        { key: 'serverlog', readonly: true, name: '📜・server-log' }, // used by the bot
+        { key: 'ticketlog', readonly: true, name: '🎫・ticket-log' }, // used by the bot
+        { key: 'updates', readonly: true, name: '📢・discord-updates' }, // Discord's own Community updates
+      ],
+    },
+  ],
 
   // Category for ticket channels. Hidden; each ticket is visible to its author + staff.
   tickets: { name: '🎫 TICKETS' },

@@ -23,6 +23,10 @@ A bilingual (Russian / English) Discord community server for a game-server proje
    a custom, cute embed welcome (text in `content/templates/welcome.<lang>.md`, image from assets).
 6. **Tickets** (panel + modal → private channel → transcript on close) and
    **join-to-create voice** channels, as in the reference layout.
+7. **Wipe announcements** (`/wipe`, admins): "server wiped" + website promocode + server IP + store
+   and Discord links, in each language's read-only wipe channel (only the bot posts there).
+8. **Staff area**: staff announcements/chat/commands, staff + admin-only voice, admin-only chat,
+   and a separate LOGS category (the game is Rust; the brand is Plaque Rust, https://plaquerust.xyz/).
 
 ## Tech
 
@@ -122,7 +126,10 @@ Global: `ctx.store.data.meta` (e.g. `avatarHash`). Always `ctx.store.save()` aft
   (`error`, `noPermission`, `notSetUp`, `hierarchy_*`, `reason_none`).
 - `core/template.js`: `readTemplate(name, lang)` (content/templates/<name>.<lang>.md → <name>.md),
   `readTextFile(file)`, `listChannelContent()`, `render(ctx, guild, text, { lang, vars })` (placeholders
-  `{server} {memberCount} {invite} {link:x} {channel:key} {role:key} {emoji:name} {servers}` + `vars`),
+  `{server} {memberCount} {invite} {link:x} {channel:key} {role:key} {emoji:name} {servers}` + `vars`;
+  a line using a link that is EMPTY in `config.links` is dropped; `{servers}` skips servers without an
+  address), `fillVars(text, vars)` (one-pass `{name}` fill for user-provided values — never re-scanned —
+  dropping lines whose value is empty),
   `toPayloads(ctx, rendered, lang)` (splits on `---` lines / 2000 chars, `{attach:name}` → files),
   `parseEmbedTemplate(text)` → `{ title, description }` (first line `# Title` = embed title), `emojiString`.
 - `core/messages.js`: `syncMessages(ctx, guild, recordKey, channel, payloads, {force})` keeps persistent
@@ -137,9 +144,11 @@ Global: `ctx.store.data.meta` (e.g. `avatarHash`). Always `ctx.store.save()` aft
 - `core/perms.js`: `hierarchyError(ctx, guild, moderator, targetUser, targetMember, 'ban'|'kick'|'timeout'|'nick'|'warn')`
   → null or a key for `tr(COMMON, lang, 'hierarchy_' + key)`.
 - `core/util.js`: `parseColor`, `truncate`, `splitText`, `sleep`, `toChannelSlug`, `discordCode(err)`.
-- `core/layout.js`: `buildPlan`, `validateLayout`, `normalizeChannelName`, `TYPE_FALLBACK`, `TEXT_LIKE`,
-  `VOICE_LIKE`, `MODERATOR_PERMISSIONS`. Plan overwrites use targets `'everyone' | 'ru' | 'en' | 'moderator'`
-  and permission NAMES (keys of `PermissionFlagsBits`).
+- `core/layout.js`: `buildPlan`, `validateLayout`, `normalizeChannelName`, `staffCategories`, `TYPE_FALLBACK`,
+  `TEXT_LIKE`, `VOICE_LIKE`, `MODERATOR_PERMISSIONS`. Plan overwrites use targets `'everyone' | 'ru' | 'en' | 'moderator'`
+  and permission NAMES (keys of `PermissionFlagsBits`). `layout.staff` is a LIST of categories (category key =
+  its `key`, e.g. `'staff'`, `'logs'`); every staff channel key is `'staff.<key>'` whichever category it is in.
+  `adminOnly: true` (channel or category) = hidden from everyone incl. moderators (admins bypass overwrites).
 - `features/moderation/cases.js`: `createCase(ctx, guild, {type, target, moderator, reason, durationMs, expiresAt, channelId, details})`
   (stores + posts to mod-log), `getCase`, `listCases`, `activeWarnings`, `deactivateCase`, `caseEmbed(ctx, case, lang)`,
   `caseTypeLabel`, `notifyUser(ctx, guild, user, {type, reason, durationMs, moderator, warnCount})`, `CASE_TYPES`.
@@ -261,3 +270,13 @@ Close → confirm (`ticket:confirmclose:<channelId>`) → transcript .txt to `st
 `voiceStateUpdate`: joining a hub (`ctx.plan.hubs`) creates `🔊│{username}` (config `tempVoice.name`) in the hub's
 category with the category's overwrites + owner allow ManageChannels/MoveMembers, moves the member (10 s cooldown; reuse
 an existing own channel); temp channels are deleted when empty. `onReady` cleans stale ones; `channelDelete` cleans store.
+
+### wipe — `src/features/wipe.js`
+`/wipe promocode [server_ip] [note]` (default permission Administrator; runtime `ctx.isAdmin`). Validates the
+promocode (one line, no backticks) and resolves the IP: option → `config.wipe.serverIp` → first `config.servers`
+entry with an address (`wipeServerIp`). Replies with an ephemeral PREVIEW (admin's language, no ping) and
+Post/Cancel buttons (`wipe:post:<id>` / `wipe:cancel:<id>`, in-memory, 10 min TTL, single use). Post → for each
+language with a `<lang>.wipe` channel: `buildWipePayload(ctx, guild, lang, data)` (template
+`content/templates/wipe.<lang>.md` via `render` + `fillVars` with `{promocode} {serverIp} {note} {store} {discord}`,
+embed + `config.wipe.image` banner, content `@everyone`/`@here` per `config.wipe.ping` with matching
+allowedMentions), crosspost when it is an announcement channel, then an audit embed in `staff.serverlog`.

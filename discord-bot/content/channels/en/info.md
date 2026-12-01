@@ -19,7 +19,7 @@
   The invite is deliberately NOT in angle brackets, so Discord shows it as a server card.
   The "---" line puts the banner in a second message, right under that card.
   A picture for one language only (assets/banner.en.png) is used instead of assets/banner.png.
-  To remove a link, delete its whole line.
+  To hide a link, set it to an empty value ('') in config.js — the whole line disappears.
 -->
 ## Our social {emoji:online}
 Store: <{link:store}> {emoji:store}
