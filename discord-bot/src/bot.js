@@ -1,0 +1,225 @@
+import path from 'node:path';
+import { Client, Events, GatewayIntentBits, MessageFlags, Partials } from 'discord.js';
+import { PATHS } from './core/paths.js';
+import { log } from './core/logger.js';
+import { createStore } from './core/store.js';
+import { createContext } from './core/context.js';
+import { loadSettings } from './core/loader.js';
+import { COMMON, tr } from './core/i18n.js';
+
+import setup from './features/setup.js';
+import content from './features/content.js';
+import language from './features/language.js';
+import welcome from './features/welcome.js';
+import moderation from './features/moderation/index.js';
+import automod from './features/automod.js';
+import serverlog from './features/serverlog.js';
+import tickets from './features/tickets.js';
+import tempvoice from './features/tempvoice.js';
+
+// Order matters for sync(): channel content first, then panels.
+const MODULES = [setup, content, language, welcome, moderation, automod, serverlog, tickets, tempvoice];
+
+// ----------------------------------------------------------------------------- settings
+const state = {
+  config: null,
+  layout: null,
+  async reload() {
+    const s = await loadSettings();
+    for (const w of s.warnings) log.warn(w);
+    if (s.errors.length) throw new Error(`Invalid settings:\n  - ${s.errors.join('\n  - ')}`);
+    state.config = s.config;
+    state.layout = s.layout;
+  },
+};
+
+try {
+  await state.reload();
+} catch (err) {
+  log.error(err.message);
+  log.error('Fix config/config.js or config/layout.js and start the bot again.');
+  process.exit(1);
+}
+
+const token = process.env.DISCORD_TOKEN?.trim();
+if (!token) {
+  log.error('DISCORD_TOKEN is missing. Copy .env.example to .env and paste your bot token into it.');
+  process.exit(1);
+}
+
+// ----------------------------------------------------------------------------- client
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers, // privileged: "Server Members Intent"
+    GatewayIntentBits.GuildModeration,
+    GatewayIntentBits.GuildExpressions,
+    GatewayIntentBits.GuildVoiceStates,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent, // privileged: "Message Content Intent"
+  ],
+  partials: [Partials.Message, Partials.Channel, Partials.GuildMember, Partials.User],
+  allowedMentions: { parse: ['users'], repliedUser: false },
+});
+
+const store = createStore(path.join(PATHS.data, 'db.json'));
+const ctx = createContext({ client, store, log, state });
+ctx.modules = MODULES;
+
+ctx.syncAll = async (guild) => {
+  const errors = [];
+  for (const m of MODULES) {
+    if (typeof m.sync !== 'function') continue;
+    try {
+      await m.sync(ctx, guild);
+    } catch (err) {
+      log.error(`[${m.name}] sync failed in ${guild.name}:`, err);
+      errors.push(`${m.name}: ${err.message}`);
+    }
+  }
+  return errors;
+};
+
+// ----------------------------------------------------------------------------- commands & handlers
+const commandHandlers = new Map();
+const autocompleteHandlers = new Map();
+const componentHandlers = new Map();
+const commandJSON = [];
+
+for (const m of MODULES) {
+  for (const builder of m.commands ?? []) {
+    const data = typeof builder.toJSON === 'function' ? builder.toJSON() : builder;
+    if (commandJSON.some((c) => c.name === data.name)) throw new Error(`Duplicate command /${data.name} (${m.name})`);
+    commandJSON.push(data);
+  }
+  for (const [name, fn] of Object.entries(m.handlers ?? {})) commandHandlers.set(name, fn);
+  for (const [name, fn] of Object.entries(m.autocomplete ?? {})) autocompleteHandlers.set(name, fn);
+  for (const [prefix, fn] of Object.entries(m.components ?? {})) {
+    if (componentHandlers.has(prefix)) throw new Error(`Duplicate component prefix "${prefix}" (${m.name})`);
+    componentHandlers.set(prefix, fn);
+  }
+}
+for (const c of commandJSON) {
+  if (!commandHandlers.has(c.name)) log.warn(`Command /${c.name} has no handler.`);
+}
+
+for (const m of MODULES) {
+  try {
+    m.init?.(ctx);
+  } catch (err) {
+    log.error(`[${m.name}] init failed:`, err);
+  }
+}
+
+async function replyError(interaction, text) {
+  const payload = { content: text, flags: MessageFlags.Ephemeral };
+  try {
+    if (interaction.deferred || interaction.replied) await interaction.followUp(payload);
+    else await interaction.reply(payload);
+  } catch {
+    /* interaction expired */
+  }
+}
+
+client.on(Events.InteractionCreate, async (interaction) => {
+  if (!interaction.inCachedGuild() || !ctx.isManagedGuild(interaction.guild)) {
+    if (interaction.isRepliable()) await replyError(interaction, tr(COMMON, ctx.interactionLang(interaction), 'wrongGuild'));
+    return;
+  }
+  try {
+    if (interaction.isChatInputCommand()) {
+      const handler = commandHandlers.get(interaction.commandName);
+      if (handler) await handler(ctx, interaction);
+    } else if (interaction.isAutocomplete()) {
+      const handler = autocompleteHandlers.get(interaction.commandName);
+      if (handler) await handler(ctx, interaction);
+      else await interaction.respond([]);
+    } else if (interaction.isMessageComponent() || interaction.isModalSubmit()) {
+      const prefix = interaction.customId.split(':')[0];
+      const handler = componentHandlers.get(prefix);
+      if (handler) await handler(ctx, interaction);
+    }
+  } catch (err) {
+    log.error(`Interaction failed (${interaction.isChatInputCommand() ? `/${interaction.commandName}` : interaction.customId ?? interaction.type}):`, err);
+    if (interaction.isAutocomplete()) {
+      if (!interaction.responded) await interaction.respond([]).catch(() => {});
+    } else if (interaction.isRepliable()) {
+      await replyError(interaction, tr(COMMON, ctx.interactionLang(interaction), 'error'));
+    }
+  }
+});
+
+// ----------------------------------------------------------------------------- guild lifecycle
+async function prepareGuild(guild) {
+  if (!ctx.isManagedGuild(guild)) {
+    log.warn(`Ignoring server "${guild.name}" (${guild.id}) because GUILD_ID is set to ${ctx.guildId}.`);
+    return;
+  }
+  try {
+    await guild.commands.set(commandJSON);
+    log.info(`Registered ${commandJSON.length} slash commands in "${guild.name}".`);
+  } catch (err) {
+    log.error(`Could not register slash commands in "${guild.name}":`, err);
+  }
+  for (const m of MODULES) {
+    try {
+      await m.onReady?.(ctx, guild);
+    } catch (err) {
+      log.error(`[${m.name}] onReady failed in ${guild.name}:`, err);
+    }
+  }
+  if (ctx.isSetUp(guild)) {
+    await ctx.syncAll(guild);
+  } else {
+    log.info(`"${guild.name}" is not set up yet → run /setup in that server (as the owner or an admin).`);
+  }
+}
+
+client.once(Events.ClientReady, async (c) => {
+  log.info(`Logged in as ${c.user.tag}.`);
+  const invite = `https://discord.com/oauth2/authorize?client_id=${c.user.id}&scope=bot%20applications.commands&permissions=8`;
+  if (!c.guilds.cache.size) log.warn(`The bot is not in any server yet. Invite it with:\n  ${invite}`);
+  else log.info(`Invite link (if you need it again): ${invite}`);
+  for (const guild of c.guilds.cache.values()) await prepareGuild(guild);
+  log.info('Ready.');
+});
+
+client.on(Events.GuildCreate, (guild) => {
+  log.info(`Added to server "${guild.name}".`);
+  prepareGuild(guild).catch((err) => log.error(err));
+});
+
+client.on(Events.Error, (err) => log.error('Client error:', err));
+client.on(Events.Warn, (msg) => log.warn(msg));
+process.on('unhandledRejection', (err) => log.error('Unhandled promise rejection:', err));
+
+// ----------------------------------------------------------------------------- shutdown
+let stopping = false;
+async function shutdown(signal) {
+  if (stopping) return;
+  stopping = true;
+  log.info(`${signal} received, shutting down…`);
+  store.flush();
+  await client.destroy().catch(() => {});
+  process.exit(0);
+}
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+// ----------------------------------------------------------------------------- login
+try {
+  await client.login(token);
+} catch (err) {
+  if (err.code === 'TokenInvalid') {
+    log.error('Discord rejected the token. Copy a fresh one from the Developer Portal (Bot → Reset Token) into .env.');
+  } else if (err.code === 'DisallowedIntents' || /disallowed intents/i.test(err.message)) {
+    log.error(
+      'Discord refused the privileged intents. In the Developer Portal → your app → Bot, enable\n' +
+        '  • SERVER MEMBERS INTENT\n  • MESSAGE CONTENT INTENT\nthen start the bot again.',
+    );
+  } else {
+    log.error('Login failed:', err);
+  }
+  store.flush();
+  process.exit(1);
+}
