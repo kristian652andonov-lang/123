@@ -92,10 +92,16 @@ export async function ban(ctx, interaction) {
   const vars = { user: userLabel(user), case: c.id };
   const lines = [
     durationMs
-      ? tr(S, lang, 'tempbanned', { ...vars, duration: formatDuration(durationMs, lang), until: timestamp(c.expiresAt) })
+      ? tr(S, lang, 'tempbanned', {
+          ...vars,
+          duration: formatDuration(durationMs, lang),
+          until: timestamp(c.expiresAt),
+        })
       : tr(S, lang, 'banned', vars),
   ];
-  if (deleteMessageSeconds) lines.push(tr(S, lang, 'bannedMessages', { period: periodPhrase(deleteMessageSeconds, lang) }));
+  if (deleteMessageSeconds) {
+    lines.push(tr(S, lang, 'bannedMessages', { period: periodPhrase(deleteMessageSeconds, lang) }));
+  }
   await respond(ctx, interaction, lines.join('\n'));
 }
 
@@ -194,7 +200,9 @@ export async function softban(ctx, interaction) {
 
   await defer(ctx, interaction);
   // Softbanning a banned user would unban them.
-  if (await fetchBan(guild, user.id)) return refuse(interaction, tr(S, lang, 'alreadyBanned', { user: userLabel(user) }));
+  if (await fetchBan(guild, user.id)) {
+    return refuse(interaction, tr(S, lang, 'alreadyBanned', { user: userLabel(user) }));
+  }
 
   const audit = auditReason(interaction.user, reason);
   // DM first: after the ban there is no shared server left and the DM would usually fail.
@@ -218,11 +226,10 @@ export async function softban(ctx, interaction) {
     details: seconds ? tr(S, sl, 'softbanDetails', { period: periodPhrase(seconds, sl) }) : null,
   });
   const vars = { user: userLabel(user), case: c.id };
-  await respond(
-    ctx,
-    interaction,
-    seconds ? tr(S, lang, 'softbanned', { ...vars, period: periodPhrase(seconds, lang) }) : tr(S, lang, 'softbannedNoDelete', vars),
-  );
+  const text = seconds
+    ? tr(S, lang, 'softbanned', { ...vars, period: periodPhrase(seconds, lang) })
+    : tr(S, lang, 'softbannedNoDelete', vars);
+  await respond(ctx, interaction, text);
 }
 
 // ----------------------------------------------------------------------------- mute
@@ -246,7 +253,9 @@ export async function mute(ctx, interaction) {
     c = await timeoutMember(ctx, interaction.guild, member, ms, interaction.user, reason);
   } catch (err) {
     // Discord measures the 28 days with its own clock; this computer's clock may be a little ahead.
-    if (discordCode(err) === RESTJSONErrorCodes.InvalidFormBodyOrContentType) return refuse(interaction, tr(S, lang, 'muteRefused'));
+    if (discordCode(err) === RESTJSONErrorCodes.InvalidFormBodyOrContentType) {
+      return refuse(interaction, tr(S, lang, 'muteRefused'));
+    }
     throw err;
   }
   await respond(
@@ -348,7 +357,11 @@ export async function delwarn(ctx, interaction) {
     details: tr(S, sl, 'unwarnDetails', { id: warning.id, reason: warning.reason || tr(COMMON, sl, 'reason_none') }),
   });
   const count = activeWarnings(ctx, guild.id, warning.targetId).length;
-  await respond(ctx, interaction, tr(S, lang, 'warnRemoved', { id: warning.id, user: userLabel(target), count, case: c.id }));
+  await respond(
+    ctx,
+    interaction,
+    tr(S, lang, 'warnRemoved', { id: warning.id, user: userLabel(target), count, case: c.id }),
+  );
 }
 
 /** /clearwarns user — deactivate all active warnings and record one 'clearwarns' case. */
@@ -369,7 +382,11 @@ export async function clearwarns(ctx, interaction) {
     moderator: interaction.user,
     details: truncate(tr(S, staffLang(ctx), 'clearwarnsDetails', { count: list.length, ids }), 1000),
   });
-  await respond(ctx, interaction, tr(S, lang, 'warnsCleared', { user: userLabel(user), count: list.length, case: c.id }));
+  await respond(
+    ctx,
+    interaction,
+    tr(S, lang, 'warnsCleared', { user: userLabel(user), count: list.length, case: c.id }),
+  );
 }
 
 // ----------------------------------------------------------------------------- nickname
@@ -392,7 +409,9 @@ export async function nick(ctx, interaction) {
   try {
     await member.setNickname(nickname, auditReason(interaction.user, null));
   } catch (err) {
-    if (discordCode(err) === RESTJSONErrorCodes.InvalidFormBodyOrContentType) return refuse(interaction, tr(S, lang, 'nickRejected'));
+    if (discordCode(err) === RESTJSONErrorCodes.InvalidFormBodyOrContentType) {
+      return refuse(interaction, tr(S, lang, 'nickRejected'));
+    }
     throw err;
   }
   const none = tr(S, staffLang(ctx), 'noNickname');

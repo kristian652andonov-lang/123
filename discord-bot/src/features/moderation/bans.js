@@ -38,7 +38,12 @@ export function bannedUsers(guild) {
   const promise = guild.bans.fetch({ limit: 1000, cache: false }).then((bans) =>
     bans.map(({ user }) => {
       const names = [user.tag, user.username, user.globalName].filter(Boolean).map((n) => n.toLowerCase());
-      return { id: user.id, label: truncate(`${user.tag} (${user.id})`, 100), names, search: `${names.join(' ')} ${user.id}` };
+      return {
+        id: user.id,
+        label: truncate(`${user.tag} (${user.id})`, 100),
+        names,
+        search: `${names.join(' ')} ${user.id}`,
+      };
     }),
   );
   banLists.set(guild.id, { at: Date.now(), promise });
@@ -104,7 +109,10 @@ async function liftExpired(ctx) {
         // Kept and retried on the next check; reported once so that the console is not flooded.
         if (!reported.has(key)) {
           reported.add(key);
-          ctx.log.warn(`[moderation] Could not lift the temporary ban of ${userId} in "${guild.name}" (will retry): ${err.message}`);
+          ctx.log.warn(
+            `[moderation] Could not lift the temporary ban of ${userId} in "${guild.name}" ` +
+              `(will retry): ${err.message}`,
+          );
         }
       }
     }

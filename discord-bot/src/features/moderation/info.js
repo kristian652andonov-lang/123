@@ -5,12 +5,27 @@ import { ChannelType, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import { COMMON, LANGS, tr } from '../../core/i18n.js';
 import { truncate } from '../../core/util.js';
 import { activeWarnings, caseEmbed, caseTypeLabel, getCase, listCases } from './cases.js';
-import { LIST_LIMIT, dateWithAge, mono, oneLine, refuse, requirePermission, respond, timestamp, userLabel } from './shared.js';
+import {
+  LIST_LIMIT,
+  dateWithAge,
+  mono,
+  oneLine,
+  refuse,
+  requirePermission,
+  respond,
+  timestamp,
+  userLabel,
+} from './shared.js';
 import { S } from './strings.js';
 
 /** How many roles /userinfo lists (highest first). */
 const ROLE_LIMIT = 15;
-const TEXT_TYPES = [ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildForum, ChannelType.GuildMedia];
+const TEXT_TYPES = [
+  ChannelType.GuildText,
+  ChannelType.GuildAnnouncement,
+  ChannelType.GuildForum,
+  ChannelType.GuildMedia,
+];
 const VOICE_TYPES = [ChannelType.GuildVoice, ChannelType.GuildStageVoice];
 
 /** '🇷🇺 Русский': the language as on the language-selection buttons (config.language.buttons). */
@@ -79,12 +94,18 @@ export async function userinfo(ctx, interaction) {
     );
 
   if (member) {
-    const roles = [...member.roles.cache.values()].filter((r) => r.id !== guild.id).sort((a, b) => b.position - a.position);
+    const roles = [...member.roles.cache.values()]
+      .filter((r) => r.id !== guild.id) // @everyone
+      .sort((a, b) => b.position - a.position);
     const shownRoles = roles.slice(0, ROLE_LIMIT).map((r) => `<@&${r.id}>`);
     if (roles.length > ROLE_LIMIT) shownRoles.push(tr(S, lang, 'andMore', { count: roles.length - ROLE_LIMIT }));
     const memberLang = ctx.memberLang(member);
     embed.addFields(
-      { name: tr(S, lang, 'uiJoined'), value: member.joinedTimestamp ? dateWithAge(member.joinedTimestamp) : '—', inline: true },
+      {
+        name: tr(S, lang, 'uiJoined'),
+        value: member.joinedTimestamp ? dateWithAge(member.joinedTimestamp) : '—',
+        inline: true,
+      },
       {
         name: tr(S, lang, 'uiLanguage'),
         value: memberLang ? languageLabel(ctx, memberLang) : tr(S, lang, 'uiNoLanguage'),
@@ -107,9 +128,11 @@ export async function userinfo(ctx, interaction) {
   }
 
   if (ctx.isStaff(interaction.member)) {
+    const warningCount = activeWarnings(ctx, guild.id, user.id).length;
+    const caseCount = listCases(ctx, guild.id, { targetId: user.id }).length;
     embed.addFields(
-      { name: tr(S, lang, 'uiWarnings'), value: String(activeWarnings(ctx, guild.id, user.id).length), inline: true },
-      { name: tr(S, lang, 'uiCases'), value: String(listCases(ctx, guild.id, { targetId: user.id }).length), inline: true },
+      { name: tr(S, lang, 'uiWarnings'), value: String(warningCount), inline: true },
+      { name: tr(S, lang, 'uiCases'), value: String(caseCount), inline: true },
     );
   }
   await respond(ctx, interaction, { embeds: [embed] }, { alwaysPrivate: true });
@@ -139,7 +162,9 @@ export async function serverinfo(ctx, interaction) {
   const perLanguage = LANGS.map((code) => ({ code, role: ctx.role(guild, code) }))
     .filter((x) => x.role)
     .map((x) => `${languageLabel(ctx, x.code)}: ${x.role.members.size}`);
-  if (perLanguage.length) embed.addFields({ name: tr(S, lang, 'siLanguages'), value: perLanguage.join('\n'), inline: true });
+  if (perLanguage.length) {
+    embed.addFields({ name: tr(S, lang, 'siLanguages'), value: perLanguage.join('\n'), inline: true });
+  }
 
   embed.addFields(
     {

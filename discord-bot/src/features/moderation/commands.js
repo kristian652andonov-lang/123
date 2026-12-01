@@ -55,6 +55,8 @@ const REASON_EN = 'Reason (saved in the mod-log and sent to the member)';
 const REASON_RU = 'Причина (сохраняется в мод-логе и отправляется участнику)';
 const LOG_REASON_EN = 'Reason (saved in the mod-log)';
 const LOG_REASON_RU = 'Причина (сохраняется в мод-логе)';
+const NOTICE_REASON_EN = 'Reason (shown in the channel and saved in the mod-log)';
+const NOTICE_REASON_RU = 'Причина (видна в канале и сохраняется в мод-логе)';
 
 export const COMMANDS = [
   command(
@@ -63,7 +65,12 @@ export const COMMANDS = [
     'Ban a user. With a duration (e.g. 7d) the ban is temporary',
     'Забанить пользователя. С длительностью (например, 7d) бан будет временным',
   )
-    .addUserOption(userOption('Who to ban (also works for users who are not on the server)', 'Кого забанить (можно и тех, кого нет на сервере)'))
+    .addUserOption(
+      userOption(
+        'Who to ban (also works for users who are not on the server)',
+        'Кого забанить (можно и тех, кого нет на сервере)',
+      ),
+    )
     .addStringOption(reasonOption(REASON_EN, REASON_RU))
     .addStringOption((option) =>
       describe(
@@ -72,7 +79,9 @@ export const COMMANDS = [
         'Срок временного бана, например 12h, 7d, 30d (пусто — навсегда)',
       ).setMaxLength(32),
     )
-    .addIntegerOption(deleteMessagesOption('Also delete their messages from this period', 'Также удалить их сообщения за этот период')),
+    .addIntegerOption(
+      deleteMessagesOption('Also delete their messages from this period', 'Также удалить их сообщения за этот период'),
+    ),
 
   command('unban', PermissionFlagsBits.BanMembers, 'Lift a ban', 'Снять бан с пользователя')
     .addStringOption((option) =>
@@ -134,7 +143,11 @@ export const COMMANDS = [
   )
     .addUserOption(userOption('Who to warn', 'Кому выдать предупреждение'))
     .addStringOption(
-      reasonOption('Reason for the warning (sent to the member)', 'Причина предупреждения (отправляется участнику)', true),
+      reasonOption(
+        'Reason for the warning (sent to the member)',
+        'Причина предупреждения (отправляется участнику)',
+        true,
+      ),
     ),
 
   command(
@@ -150,7 +163,11 @@ export const COMMANDS = [
     'Remove one warning by its case number',
     'Снять одно предупреждение по номеру случая',
   ).addIntegerOption((option) =>
-    describe(option.setName('case_id'), 'Case number of the warning (see /warnings)', 'Номер случая с предупреждением (см. /warnings)')
+    describe(
+      option.setName('case_id'),
+      'Case number of the warning (see /warnings)',
+      'Номер случая с предупреждением (см. /warnings)',
+    )
       .setRequired(true)
       .setMinValue(1),
   ),
@@ -176,10 +193,19 @@ export const COMMANDS = [
     )
     .addUserOption(userOption('Only messages from this user', 'Только сообщения этого пользователя', false))
     .addStringOption((option) =>
-      describe(option.setName('contains'), 'Only messages containing this text', 'Только сообщения с этим текстом').setMaxLength(100),
+      describe(
+        option.setName('contains'),
+        'Only messages containing this text',
+        'Только сообщения с этим текстом',
+      ).setMaxLength(100),
     ),
 
-  command('slowmode', PermissionFlagsBits.ManageChannels, 'Set slowmode in a channel', 'Настроить медленный режим в канале')
+  command(
+    'slowmode',
+    PermissionFlagsBits.ManageChannels,
+    'Set slowmode in a channel',
+    'Настроить медленный режим в канале',
+  )
     .addIntegerOption((option) =>
       describe(
         option.setName('seconds'),
@@ -192,11 +218,14 @@ export const COMMANDS = [
     )
     .addChannelOption(channelOption([ChannelType.GuildText])),
 
-  command('lock', PermissionFlagsBits.ManageChannels, 'Stop members from writing in a channel', 'Запретить участникам писать в канале')
+  command(
+    'lock',
+    PermissionFlagsBits.ManageChannels,
+    'Stop members from writing in a channel',
+    'Запретить участникам писать в канале',
+  )
     .addChannelOption(channelOption(LOCKABLE_TYPES))
-    .addStringOption(
-      reasonOption('Reason (shown in the channel and saved in the mod-log)', 'Причина (видна в канале и сохраняется в мод-логе)'),
-    ),
+    .addStringOption(reasonOption(NOTICE_REASON_EN, NOTICE_REASON_RU)),
 
   command(
     'unlock',
@@ -205,19 +234,27 @@ export const COMMANDS = [
     'Снова разрешить участникам писать в закрытом канале',
   )
     .addChannelOption(channelOption(LOCKABLE_TYPES))
-    .addStringOption(
-      reasonOption('Reason (shown in the channel and saved in the mod-log)', 'Причина (видна в канале и сохраняется в мод-логе)'),
-    ),
+    .addStringOption(reasonOption(NOTICE_REASON_EN, NOTICE_REASON_RU)),
 
-  command('nick', PermissionFlagsBits.ManageNicknames, "Change or reset a member's nickname", 'Изменить или сбросить ник участника')
+  command(
+    'nick',
+    PermissionFlagsBits.ManageNicknames,
+    "Change or reset a member's nickname",
+    'Изменить или сбросить ник участника',
+  )
     .addUserOption(userOption('Whose nickname to change', 'Чей ник изменить'))
     .addStringOption((option) =>
-      describe(option.setName('nickname'), 'New nickname (leave empty to reset)', 'Новый ник (оставьте пустым, чтобы сбросить)').setMaxLength(32),
+      describe(
+        option.setName('nickname'),
+        'New nickname (leave empty to reset)',
+        'Новый ник (оставьте пустым, чтобы сбросить)',
+      ).setMaxLength(32),
     ),
 
-  command('case', PermissionFlagsBits.ModerateMembers, 'Show a moderation case', 'Показать случай модерации').addIntegerOption(
-    (option) => describe(option.setName('id'), 'Case number', 'Номер случая').setRequired(true).setMinValue(1),
-  ),
+  command('case', PermissionFlagsBits.ModerateMembers, 'Show a moderation case', 'Показать случай модерации')
+    .addIntegerOption((option) =>
+      describe(option.setName('id'), 'Case number', 'Номер случая').setRequired(true).setMinValue(1),
+    ),
 
   command(
     'modlogs',
@@ -234,7 +271,11 @@ export const COMMANDS = [
 
   command('say', PermissionFlagsBits.ManageGuild, 'Post a message as the bot', 'Отправить сообщение от имени бота')
     .addStringOption((option) =>
-      describe(option.setName('message'), 'Text to post (write \\n for a new line)', 'Текст сообщения (\\n — новая строка)')
+      describe(
+        option.setName('message'),
+        'Text to post (write \\n for a new line)',
+        'Текст сообщения (\\n — новая строка)',
+      )
         .setRequired(true)
         .setMaxLength(2000),
     )

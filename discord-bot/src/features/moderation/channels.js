@@ -22,7 +22,16 @@ import { discordCode, truncate } from '../../core/util.js';
 import { auditReason } from './actions.js';
 import { createCase } from './cases.js';
 import { LOCKABLE_TYPES } from './commands.js';
-import { NO_MENTIONS, defer, isPermissionError, mono, refuse, requirePermission, respond, staffLang } from './shared.js';
+import {
+  NO_MENTIONS,
+  defer,
+  isPermissionError,
+  mono,
+  refuse,
+  requirePermission,
+  respond,
+  staffLang,
+} from './shared.js';
 import { S } from './strings.js';
 
 /** With a user/text filter, /purge looks through up to this many pages of 100 messages. */
@@ -110,7 +119,11 @@ export async function purge(ctx, interaction) {
   const user = interaction.options.getUser('user');
   const contains = interaction.options.getString('contains');
   if (typeof channel?.bulkDelete !== 'function') return refuse(interaction, tr(S, lang, 'purgeBadChannel'));
-  const needed = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageMessages];
+  const needed = [
+    PermissionFlagsBits.ViewChannel,
+    PermissionFlagsBits.ReadMessageHistory,
+    PermissionFlagsBits.ManageMessages,
+  ];
   if (!botCan(channel, needed)) {
     return refuse(interaction, tr(S, lang, 'botNoChannelPermission', { channel: channelMention(channel) }));
   }
@@ -169,7 +182,9 @@ export async function slowmode(ctx, interaction) {
     return refuse(interaction, tr(COMMON, lang, 'noPermission'));
   }
   const previous = channel.rateLimitPerUser ?? 0;
-  if (previous === seconds) return refuse(interaction, tr(S, lang, 'slowmodeSame', { channel: channelMention(channel) }));
+  if (previous === seconds) {
+    return refuse(interaction, tr(S, lang, 'slowmodeSame', { channel: channelMention(channel) }));
+  }
 
   await defer(ctx, interaction);
   await channel.setRateLimitPerUser(seconds, auditReason(interaction.user, null));
@@ -181,11 +196,10 @@ export async function slowmode(ctx, interaction) {
     details: tr(S, sl, 'slowmodeDetails', { from: slowmodeLabel(previous, sl), to: slowmodeLabel(seconds, sl) }),
   });
   const vars = { channel: channelMention(channel), case: c.id };
-  await respond(
-    ctx,
-    interaction,
-    seconds ? tr(S, lang, 'slowmodeSet', { ...vars, duration: slowmodeLabel(seconds, lang) }) : tr(S, lang, 'slowmodeOff', vars),
-  );
+  const text = seconds
+    ? tr(S, lang, 'slowmodeSet', { ...vars, duration: slowmodeLabel(seconds, lang) })
+    : tr(S, lang, 'slowmodeOff', vars);
+  await respond(ctx, interaction, text);
 }
 
 // ----------------------------------------------------------------------------- lock / unlock
@@ -274,11 +288,16 @@ export async function lock(ctx, interaction) {
   const record = (locks[channel.id] ??= { roles: [] });
   ctx.store.save();
   // Staff keep their rights, and so does the bot's own role (it must still post the notice).
-  const keepRoles = new Set([ctx.role(guild, 'admin')?.id, ctx.role(guild, 'moderator')?.id, guild.members.me?.roles.botRole?.id]);
+  const keepRoles = new Set([
+    ctx.role(guild, 'admin')?.id,
+    ctx.role(guild, 'moderator')?.id,
+    guild.members.me?.roles.botRole?.id,
+  ]);
+  const overwriteOptions = { reason: audit, type: OverwriteType.Role };
   for (const overwrite of [...channel.permissionOverwrites.cache.values()]) {
     if (overwrite.type !== OverwriteType.Role || overwrite.id === guild.id || keepRoles.has(overwrite.id)) continue;
     if (!overwrite.allow.has(PermissionFlagsBits.SendMessages)) continue;
-    await channel.permissionOverwrites.edit(overwrite.id, { SendMessages: false }, { reason: audit, type: OverwriteType.Role });
+    await channel.permissionOverwrites.edit(overwrite.id, { SendMessages: false }, overwriteOptions);
     if (!record.roles.includes(overwrite.id)) record.roles.push(overwrite.id);
     ctx.store.save();
   }
@@ -304,17 +323,19 @@ export async function unlock(ctx, interaction) {
   const plan = planChannel(ctx, channel);
   if (!record) {
     // No lock of ours: a channel members can write in, or one that is read-only by design.
-    if (!everyoneDeniesSending(channel)) return refuse(interaction, tr(S, lang, 'notLocked', { channel: channelMention(channel) }));
-    if (plan?.readonly) return refuse(interaction, tr(S, lang, 'readonlyChannel', { channel: channelMention(channel) }));
+    const vars = { channel: channelMention(channel) };
+    if (!everyoneDeniesSending(channel)) return refuse(interaction, tr(S, lang, 'notLocked', vars));
+    if (plan?.readonly) return refuse(interaction, tr(S, lang, 'readonlyChannel', vars));
   }
 
   await defer(ctx, interaction);
   const audit = auditReason(interaction.user, reason);
+  const overwriteOptions = { reason: audit, type: OverwriteType.Role };
   await setRoleOverwrite(channel, guild.id, planState(plan, 'everyone', LOCK_PERMISSIONS), audit);
   for (const roleId of record?.roles ?? []) {
     // Skip roles (or their overwrites) that were deleted in the meantime.
     if (!guild.roles.cache.has(roleId) || !channel.permissionOverwrites.cache.has(roleId)) continue;
-    await channel.permissionOverwrites.edit(roleId, { SendMessages: true }, { reason: audit, type: OverwriteType.Role });
+    await channel.permissionOverwrites.edit(roleId, { SendMessages: true }, overwriteOptions);
   }
   const moderator = ctx.role(guild, 'moderator');
   if (moderator) await setRoleOverwrite(channel, moderator.id, planState(plan, 'moderator', ['SendMessages']), audit);
@@ -322,7 +343,12 @@ export async function unlock(ctx, interaction) {
   ctx.store.save();
 
   await postNotice(ctx, channel, 'noticeUnlocked', reason);
-  const c = await createCase(ctx, guild, { type: 'unlock', moderator: interaction.user, reason, channelId: channel.id });
+  const c = await createCase(ctx, guild, {
+    type: 'unlock',
+    moderator: interaction.user,
+    reason,
+    channelId: channel.id,
+  });
   await respond(ctx, interaction, tr(S, lang, 'unlocked', { channel: channelMention(channel), case: c.id }));
 }
 
@@ -349,7 +375,9 @@ export async function say(ctx, interaction) {
   const content = interaction.options.getString('message', true).replace(/\\n/g, '\n');
   const channel = targetChannel(interaction);
   if (!channel?.isSendable()) return refuse(interaction, tr(S, lang, 'sayBadChannel'));
-  if (!memberCan(channel, interaction.member, PermissionFlagsBits.ViewChannel)) return refuse(interaction, tr(S, lang, 'sayNoAccess'));
+  if (!memberCan(channel, interaction.member, PermissionFlagsBits.ViewChannel)) {
+    return refuse(interaction, tr(S, lang, 'sayNoAccess'));
+  }
   if (!content.trim()) return refuse(interaction, tr(S, lang, 'sayEmpty'));
 
   await defer(ctx, interaction, { alwaysPrivate: true });

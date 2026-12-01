@@ -25,7 +25,8 @@ export const S = {
     botNoPermission:
       "❌ I don't have permission to do that. Check my role's permissions and make sure my role is above " +
       "the member's roles (Server Settings → Roles).",
-    botNoChannelPermission: "❌ I don't have the permissions I need in {channel}. Check that channel's permissions for my role.",
+    botNoChannelPermission:
+      "❌ I don't have the permissions I need in {channel}. Check that channel's permissions for my role.",
     invalidDuration: '❌ {input} is not a duration I understand. Examples: `30m`, `2h`, `1d12h`, `7d`.',
     andMore: '…and {count} more',
 
@@ -49,7 +50,8 @@ export const S = {
     tempbanned: '🔨 {user} has been banned for **{duration}** (until {until}). Case #{case}',
     bannedMessages: 'Their messages {period} were deleted.',
     alreadyBanned: '❌ {user} is already banned.',
-    alreadyTempbanned: '❌ {user} is already banned (temporary ban, ends {until}). To change it, lift the ban with `/unban` first.',
+    alreadyTempbanned:
+      '❌ {user} is already banned (temporary ban, ends {until}). To change it, lift the ban with `/unban` first.',
     tempbanTooLong: '❌ A temporary ban can last at most 365 days. Leave the duration empty for a permanent ban.',
     unbanned: '✅ {user} has been unbanned. Case #{case}',
     notBanned: '❌ That user is not banned.',
@@ -60,7 +62,8 @@ export const S = {
     kicked: '👢 {user} has been kicked. Case #{case}',
     softbanned: '🧹 {user} has been softbanned: kicked, and their messages {period} were deleted. Case #{case}',
     softbannedNoDelete: '🧹 {user} has been softbanned (kicked, no messages deleted). Case #{case}',
-    softbanStuck: '⚠️ {user} was banned, but I could not lift the ban again. Use `/unban` to finish the softban. Case #{case}',
+    softbanStuck:
+      '⚠️ {user} was banned, but I could not lift the ban again. Use `/unban` to finish the softban. Case #{case}',
     softbanDetails: 'Messages deleted {period}',
 
     // ---- /mute, /unmute
@@ -96,7 +99,8 @@ export const S = {
     purged: (v) => `🧹 Deleted ${pluralEn(v.count, 'message', 'messages')}. Case #{case}`,
     purgeNothing: 'ℹ️ No messages to delete were found.',
     purgeTooOld: (v) =>
-      `${pluralEn(v.count, 'message is', 'messages are')} older than 14 days: Discord does not allow deleting those in bulk.`,
+      `${pluralEn(v.count, 'message is', 'messages are')} older than 14 days: ` +
+      'Discord does not allow deleting those in bulk.',
     purgePinned: (v) => `${pluralEn(v.count, 'pinned message was', 'pinned messages were')} kept.`,
     purgeDetails: (v) => `Deleted ${pluralEn(v.count, 'message', 'messages')}`,
     purgeFromUser: 'only from {user}',
@@ -200,7 +204,8 @@ export const S = {
     alreadyTempbanned:
       '❌ Пользователь {user} уже забанен (временный бан, закончится {until}). Чтобы изменить срок, ' +
       'сначала снимите бан командой `/unban`.',
-    tempbanTooLong: '❌ Временный бан можно выдать максимум на 365 дней. Для бана навсегда оставьте длительность пустой.',
+    tempbanTooLong:
+      '❌ Временный бан можно выдать максимум на 365 дней. Для бана навсегда оставьте длительность пустой.',
     unbanned: '✅ Пользователь {user} разбанен. Случай #{case}',
     notBanned: '❌ Этот пользователь не забанен.',
     unbanNoMatch: '❌ Среди забаненных нет {input}. Выберите пользователя из списка или вставьте его ID.',
@@ -249,7 +254,8 @@ export const S = {
     purged: (v) => `🧹 Удалено ${pluralRu(v.count, 'сообщение', 'сообщения', 'сообщений')}. Случай #{case}`,
     purgeNothing: 'ℹ️ Сообщений для удаления не найдено.',
     purgeTooOld: (v) =>
-      `Старше 14 дней: ${pluralRu(v.count, 'сообщение', 'сообщения', 'сообщений')} — их Discord не даёт удалять массово.`,
+      `Старше 14 дней: ${pluralRu(v.count, 'сообщение', 'сообщения', 'сообщений')} — ` +
+      'их Discord не даёт удалять массово.',
     purgePinned: (v) => `Закреплённые не тронуты: ${pluralRu(v.count, 'сообщение', 'сообщения', 'сообщений')}.`,
     purgeDetails: (v) => `Удалено ${pluralRu(v.count, 'сообщение', 'сообщения', 'сообщений')}`,
     purgeFromUser: 'только от {user}',
@@ -269,7 +275,8 @@ export const S = {
     alreadyLocked: 'ℹ️ Канал {channel} уже закрыт.',
     unlocked: '🔓 Канал {channel} снова открыт. Случай #{case}',
     notLocked: 'ℹ️ Канал {channel} не закрыт.',
-    readonlyChannel: 'ℹ️ Канал {channel} задуман только для чтения (так задано в config/layout.js), открывать здесь нечего.',
+    readonlyChannel:
+      'ℹ️ Канал {channel} задуман только для чтения (так задано в config/layout.js), открывать здесь нечего.',
     noticeLocked: '🔒 Канал временно закрыт модераторами.',
     noticeUnlocked: '🔓 Канал снова открыт.',
     noticeReason: 'Причина: {reason}',
