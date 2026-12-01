@@ -434,7 +434,8 @@ async function onBan(ctx, ban, banned) {
 // ----------------------------------------------------------------------------- voice
 
 async function onVoiceStateUpdate(ctx, oldState, newState) {
-  if (!ctx.config.logging?.voice || oldState.channelId === newState.channelId) return; // mute, deafen, stream… are not logged
+  // Same channel: mute, deafen, stream… are not logged.
+  if (!ctx.config.logging?.voice || oldState.channelId === newState.channelId) return;
   const { guild } = newState;
   if (!canLog(ctx, guild)) return;
   // Admin-only voice channels are left out, as if the member had not been there.

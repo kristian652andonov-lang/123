@@ -361,10 +361,12 @@ export async function delwarn(ctx, interaction) {
   if (warning?.type !== 'warn') return refuse(interaction, tr(S, lang, 'warnNotFound', { id }));
   if (!warning.active) return refuse(interaction, tr(S, lang, 'warnInactive', { id }));
   // Same rule as /warn: not your own warnings, nor those of someone with the same or a higher role.
+  // Members are normally cached; asking Discord about one who is not (e.g. who left) can take a moment.
+  if (!guild.members.cache.has(warning.targetId)) await defer(ctx, interaction);
   const targetMember = await memberById(guild, warning.targetId);
   if (!(await allowedOn(ctx, interaction, { id: warning.targetId }, targetMember, 'warn'))) return;
 
-  await defer(ctx, interaction);
+  if (!interaction.deferred) await defer(ctx, interaction);
   deactivateCase(ctx, guild.id, warning.id);
   const target = { id: warning.targetId, tag: warning.targetTag };
   const sl = staffLang(ctx);

@@ -502,7 +502,8 @@ function describe(hit, lang) {
 async function logViolation(ctx, message, who, hit, outcome) {
   const lang = staffLang(ctx);
   const { user } = who;
-  const done = [hit.removedCount > 1 ? tr(S, lang, 'deletedMany', { count: hit.removedCount }) : tr(S, lang, 'deleted')];
+  const count = hit.removedCount;
+  const done = [count > 1 ? tr(S, lang, 'deletedMany', { count }) : tr(S, lang, 'deleted')];
   if (outcome.action === 'warn') done.push(tr(S, lang, 'warned', { id: outcome.caseId }));
   if (outcome.action === 'mute') {
     done.push(tr(S, lang, 'muted', { id: outcome.caseId, duration: formatDuration(outcome.durationMs, lang) }));

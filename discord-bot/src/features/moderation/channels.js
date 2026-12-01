@@ -298,14 +298,26 @@ function lockExemptions(ctx, guild) {
   };
 }
 
-/** True if someone who is not staff can write in `channel` (messages or threads), with or without a role. */
+/**
+ * False only when nobody but staff can write in `channel` (messages or threads): no role (with @everyone)
+ * and no member overwrite lets anyone see it, or none lets anyone write. A member's rights add up from
+ * their roles, so whatever a member can do, one of their roles (or their own overwrite) grants; it may
+ * say true where no single member has both, which only means locking a channel nobody could write in.
+ */
 function othersCanWrite(channel, exempt) {
+  let canView = false;
+  let canWrite = false;
+  const add = (permissions) => {
+    canView ||= permissions.has(PermissionFlagsBits.ViewChannel, false);
+    canWrite ||= lockPermissionsIn(permissions).length > 0;
+  };
   for (const role of channel.guild.roles.cache.values()) {
-    if (!exempt.roleId(role.id) && lockPermissionsIn(channel.permissionsFor(role, false)).length) return true;
+    if (!exempt.roleId(role.id)) add(channel.permissionsFor(role, false));
   }
-  return [...channel.permissionOverwrites.cache.values()].some(
-    (o) => o.type === OverwriteType.Member && !exempt.memberId(o.id) && lockPermissionsIn(o.allow).length,
-  );
+  for (const overwrite of channel.permissionOverwrites.cache.values()) {
+    if (overwrite.type === OverwriteType.Member && !exempt.memberId(overwrite.id)) add(overwrite.allow);
+  }
+  return canView && canWrite;
 }
 
 /**

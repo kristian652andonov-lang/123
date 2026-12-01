@@ -194,8 +194,8 @@ async function liftTempban(ctx, guild, userId, entry) {
       ctx.store.save();
     }
     ctx.log.info(
-      `[moderation] Temporary ban of ${userId} (case #${entry.caseId ?? '?'}) ended, but the user has been banned ` +
-        `again since then by ${latest.executor?.tag ?? latest.executorId}: that ban stays.`,
+      `[moderation] Temporary ban of ${userId} (case #${entry.caseId ?? '?'}) ran out, but their latest ban was ` +
+        `made by ${latest.executor?.tag ?? latest.executorId}, not by the bot: the bot does not lift it.`,
     );
     return;
   }

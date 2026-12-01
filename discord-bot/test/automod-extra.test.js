@@ -9,7 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Collection, Events } from 'discord.js';
-import automod from '../src/features/automod.js';
+import automod, { removedByAutomod } from '../src/features/automod.js';
 import serverlog from '../src/features/serverlog.js';
 import {
   addChannel,
@@ -185,6 +185,30 @@ test("an app's answer filled in by an edit (it was \"thinking\" first) is checke
   assert.deepEqual(serverLog(w).map((e) => e.title), ['🤖 AutoMod: invite to another server', '🤖 AutoMod: invite to another server']);
 });
 
+test('app messages count toward the spam limit of the member who used the app, not of the app: members sharing one app are not one spammer', async (t) => {
+  const w = await world(t); // antiSpam: more than 3 in 5 s → 10 min mute
+  const en = w.ch['en.chat'];
+  const app = appUser(w.client, { username: 'DiceApp' });
+  const [a, b] = [member(w, 'en'), member(w, 'en')];
+  const t0 = Date.now();
+  const rolls = [];
+  for (let i = 0; i < 3; i++) {
+    for (const user of [a, b]) rolls.push(appMessage(en, { app, user, content: `🎲 ${i}`, createdTimestamp: t0 + rolls.length * 100 }));
+  }
+  for (const m of rolls) await deliver(w, m);
+  assert.ok(rolls.every((m) => !m.deleted), 'six rolls of the app, but three per member: nobody is over the limit');
+
+  const fourth = appMessage(en, { app, user: a, content: '🎲 3', createdTimestamp: t0 + 700 });
+  await deliver(w, fourth);
+  assert.equal(fourth.deleted, true);
+  assert.deepEqual(timeouts(w).map((e) => e.targetId), [a.id], 'only the member who went over the limit is muted');
+  assert.deepEqual(
+    rolls.map((m) => m.deleted),
+    rolls.map((m) => m.interactionMetadata.user.id === a.id),
+    "a's burst is removed, b's rolls stay",
+  );
+});
+
 // ============================================================================= ticket channels
 
 test('ticket channels are never checked (open tickets, any channel in the tickets category, their threads), and nothing there counts toward spam', async (t) => {
@@ -303,6 +327,24 @@ test('a mute rule never shortens a longer mute: the message is still removed and
 });
 
 // ============================================================================= with the server log
+
+test('removedByAutomod(): true for a message automod deleted, for two minutes; false for one Discord refused to delete (still there) and for any other message', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const w = await world(t, { config: NO_SPAM });
+  const en = w.ch['en.chat'];
+
+  const removed = await post(w, en, member(w, 'en'), 'badword');
+  const other = await post(w, en, member(w, 'en'), 'hello');
+  assert.equal(removed.deleted, true);
+  assert.deepEqual([removedByAutomod(removed.id), removedByAutomod(other.id)], [true, false]);
+  t.mock.timers.tick(2 * 60_000 + 1);
+  assert.equal(removedByAutomod(removed.id), false, 'forgotten after two minutes');
+
+  w.client.calls.failOn('message.delete', { code: 50013 }); // Missing Permissions
+  const kept = await post(w, en, member(w, 'en'), 'badword');
+  assert.equal(kept.deleted, false);
+  assert.equal(removedByAutomod(kept.id), false, 'if staff delete it later, the server log reports that');
+});
 
 test('the server log reports each removal once (automod’s entry, no "message deleted" for what automod removed: single messages, a spam burst, the quiet period); other deletions are still logged', async (t) => {
   const w = await world(t, { modules: [automod, serverlog], events: true }); // the fake sends the delete events itself
