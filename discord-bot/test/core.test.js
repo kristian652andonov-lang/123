@@ -31,7 +31,7 @@ test('parseDuration: English, Russian, combined, bare minutes and garbage', () =
 
 test('formatDuration in both languages', () => {
   assert.equal(formatDuration(90 * 60e3, 'en'), '1h 30m');
-  assert.equal(formatDuration(90 * 60e3, 'ru'), '1ч 30мин');
+  assert.equal(formatDuration(90 * 60e3, 'ru'), '1 ч 30 мин');
   assert.equal(formatDuration(2 * 864e5 + 36e5, 'en'), '2d 1h');
   assert.equal(formatDuration(45e3, 'en'), '45s');
   assert.equal(formatDuration(0, 'en'), '0s');
@@ -132,4 +132,38 @@ test('config validation catches common mistakes', () => {
   for (const needle of ['brandColor', 'welcome.trigger', 'defaultMuteDuration', 'warns must', 'action must', 'antiSpam']) {
     assert.ok(errors.some((e) => e.includes(needle)), `expected an error about ${needle}: ${errors.join(' | ')}`);
   }
+});
+
+test('store: writes compact JSON, keeps a backup, and recovers a damaged file from .tmp or .bak', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'db.json');
+  const s1 = createStore(file);
+  s1.guild('1').roles.ru = 'A';
+  s1.flush();
+  assert.ok(!fs.readFileSync(file, 'utf8').includes('\n'), 'compact JSON');
+  s1.guild('1').roles.ru = 'B';
+  s1.flush(); // second write: the previous good file becomes db.json.bak
+  assert.ok(fs.existsSync(`${file}.bak`));
+
+  // Power loss during a save: db.json is empty, the complete copy is in db.json.tmp.
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify({ version: 1, meta: {}, guilds: { 1: { roles: { ru: 'FROM_TMP' } } } }));
+  fs.writeFileSync(file, '');
+  assert.equal(createStore(file).guild('1').roles.ru, 'FROM_TMP');
+
+  // No usable .tmp → fall back to the backup.
+  fs.writeFileSync(file, '{ broken');
+  fs.rmSync(`${file}.tmp`, { force: true });
+  assert.equal(createStore(file).guild('1').roles.ru, 'A');
+});
+
+test('store: flush({ onlyIfPending }) only writes when a save is waiting', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'db.json');
+  const s = createStore(file);
+  s.flush({ onlyIfPending: true });
+  assert.ok(!fs.existsSync(file), 'nothing pending → nothing written');
+  s.guild('7').invite = 'abc';
+  s.save();
+  s.flush({ onlyIfPending: true });
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).guilds['7'].invite, 'abc');
 });

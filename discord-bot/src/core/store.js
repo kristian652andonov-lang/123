@@ -20,7 +20,7 @@ export function defaultGuildState() {
     messages: {},
     /** Code of the permanent invite created by /setup (or null). */
     invite: null,
-    /** Custom emojis uploaded from assets/emojis: name → { id, animated }. */
+    /** Custom emojis uploaded from assets/emojis: name → { id, animated, hash? }. */
     emojis: {},
     /** Moderation cases (see features/moderation/cases.js). */
     cases: [],
@@ -35,7 +35,7 @@ export function defaultGuildState() {
     welcomed: {},
     /**
      * Misc values: iconHash (server icon file hash, setup), channelNames ({ channelId → { wanted, actual } },
-     * setup's memo of how Discord stored a layout name), locks ({ channelId → { roles: [roleId] } }, /lock).
+     * setup's memo of how Discord stored a layout name), locks ({ channelId → { … } }, /lock).
      */
     meta: {},
   };
@@ -55,54 +55,126 @@ function migrateGuild(state) {
   return merged;
 }
 
+/** Parse a store file; returns null when it is missing, empty or not valid JSON. */
+function readStoreFile(file) {
+  try {
+    const text = fs.readFileSync(file, 'utf8').replace(/^﻿/, '');
+    if (!text.trim()) return null;
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Synchronous short pause (used only between file-rename retries). */
+function pause(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+const BACKUP_EVERY_MS = 10 * 60 * 1000;
+
 /**
- * JSON file store with debounced, atomic writes (temp file + rename).
+ * JSON file store with debounced, crash-safe writes:
+ *  - the new content is written to <file>.tmp and fsync'ed, then renamed over <file>
+ *    (with retries, because Windows antivirus / indexers can briefly lock the file);
+ *  - every ~10 minutes the previous good file is copied to <file>.bak;
+ *  - on start, a damaged <file> is recovered from <file>.tmp or <file>.bak.
  * @param {string} file absolute path of the JSON file
  */
 export function createStore(file) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp`;
+  const bak = `${file}.bak`;
   let data = { version: 1, meta: {}, guilds: {} };
-  if (fs.existsSync(file)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
-      data = { version: 1, meta: {}, guilds: {}, ...parsed };
-      for (const id of Object.keys(data.guilds)) data.guilds[id] = migrateGuild(data.guilds[id]);
-    } catch (err) {
-      const backup = `${file}.corrupt-${Date.now()}`;
-      log.error(`Could not read ${file} (${err.message}). Moved it to ${backup} and started fresh.`);
-      try {
-        fs.renameSync(file, backup);
-      } catch {
-        /* ignore */
+
+  if (fs.existsSync(file) || fs.existsSync(tmp) || fs.existsSync(bak)) {
+    const main = readStoreFile(file);
+    let loaded = main;
+    if (!main) {
+      // The main file is damaged (e.g. power loss during a save): try the newest other copy.
+      for (const candidate of [tmp, bak]) {
+        loaded = readStoreFile(candidate);
+        if (loaded) {
+          log.warn(`${file} was damaged — recovered the bot's data from ${candidate}.`);
+          break;
+        }
       }
+      if (fs.existsSync(file)) {
+        const aside = `${file}.corrupt-${Date.now()}`;
+        try {
+          fs.renameSync(file, aside);
+          log.error(`The damaged data file was kept as ${aside}.`);
+        } catch {
+          /* ignore */
+        }
+      }
+      if (!loaded) {
+        log.error(
+          `Could not read the bot's data (${file}) or any backup — starting with empty data. ` +
+            'Run /setup again in Discord: it finds the existing roles and channels by name.',
+        );
+      }
+    }
+    if (loaded) {
+      data = { version: 1, meta: {}, guilds: {}, ...loaded };
+      data.meta ??= {};
+      for (const id of Object.keys(data.guilds ?? {})) data.guilds[id] = migrateGuild(data.guilds[id]);
     }
   }
 
   let timer = null;
+  let lastBackup = 0;
 
-  function flush() {
+  function write() {
+    const json = JSON.stringify(data);
+    const fd = fs.openSync(tmp, 'w');
+    try {
+      fs.writeSync(fd, json, null, 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (Date.now() - lastBackup > BACKUP_EVERY_MS && fs.existsSync(file)) {
+      try {
+        fs.copyFileSync(file, bak);
+        lastBackup = Date.now();
+      } catch (err) {
+        log.debug('Could not refresh the data backup:', err.message);
+      }
+    }
+    let lastError = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        fs.renameSync(tmp, file);
+        return;
+      } catch (err) {
+        lastError = err;
+        pause(40 * (attempt + 1));
+      }
+    }
+    // Still locked: the complete copy stays in <file>.tmp (used for recovery on the next start).
+    throw lastError;
+  }
+
+  /**
+   * Save now. With { onlyIfPending: true } nothing is written unless a debounced save is waiting.
+   */
+  function flush({ onlyIfPending = false } = {}) {
+    if (onlyIfPending && !timer) return;
     if (timer) {
       clearTimeout(timer);
       timer = null;
     }
-    const json = JSON.stringify(data, null, 2);
-    const tmp = `${file}.tmp`;
     try {
-      fs.writeFileSync(tmp, json, 'utf8');
-      fs.renameSync(tmp, file);
+      write();
     } catch (err) {
-      // Rename can fail on Windows if another program holds the file; fall back to a direct write.
-      try {
-        fs.writeFileSync(file, json, 'utf8');
-      } catch (err2) {
-        log.error('Failed to save data file:', err2);
-      }
-      log.debug('Atomic save failed, used direct write:', err.message);
+      log.error(`Failed to save the bot's data (${err.code ?? err.message}). It will be retried with the next change.`);
     }
   }
 
   return {
-    /** Whole data object ({ version, meta, guilds }). `meta` is global (e.g. avatarHash). */
+    /** Whole data object ({ version, meta, guilds }). `meta` is global (e.g. avatarHash, homeGuildId). */
     get data() {
       return data;
     },
@@ -114,7 +186,7 @@ export function createStore(file) {
     /** Schedule a save (debounced). */
     save() {
       if (timer) return;
-      timer = setTimeout(flush, 300);
+      timer = setTimeout(() => flush(), 300);
     },
     /** Save immediately (used on shutdown). */
     flush,

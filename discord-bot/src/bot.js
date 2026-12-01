@@ -8,6 +8,14 @@ import { loadSettings } from './core/loader.js';
 import { COMMON, tr } from './core/i18n.js';
 import { MODULES } from './features/index.js';
 
+/**
+ * Exit codes (start.bat relies on them):
+ *   2 = needs a human (bad settings, missing/invalid token, intents off) → start.bat waits for a key
+ *   1 = anything else (network down, crash)                              → start.bat restarts by itself
+ */
+const EXIT_NEEDS_FIX = 2;
+const EXIT_RETRY = 1;
+
 // ----------------------------------------------------------------------------- settings
 const state = {
   config: null,
@@ -34,13 +42,13 @@ try {
     log.error('  node --check config/layout.js');
   }
   log.error('Fix config/config.js or config/layout.js and start the bot again.');
-  process.exit(1);
+  process.exit(EXIT_NEEDS_FIX);
 }
 
 const token = process.env.DISCORD_TOKEN?.trim();
 if (!token) {
   log.error('DISCORD_TOKEN is missing. Copy .env.example to .env and paste your bot token into it.');
-  process.exit(1);
+  process.exit(EXIT_NEEDS_FIX);
 }
 
 // ----------------------------------------------------------------------------- client
@@ -56,6 +64,12 @@ const client = new Client({
   ],
   partials: [Partials.Message, Partials.Channel, Partials.GuildMember, Partials.User],
   allowedMentions: { parse: ['users'], repliedUser: false },
+  rest: {
+    // Discord allows only 2 name/topic changes per channel per 10 minutes. Instead of silently
+    // sleeping for up to 10 minutes (freezing /setup), such requests fail with a RateLimitError
+    // that the caller turns into a "try again later" warning.
+    rejectOnRateLimit: (data) => data.sublimitTimeout > 30_000,
+  },
 });
 
 const store = createStore(path.join(PATHS.data, 'db.json'));
@@ -63,6 +77,9 @@ const ctx = createContext({ client, store, log, state });
 ctx.modules = MODULES;
 
 async function runSyncAll(guild) {
+  // The first server that is fully set up becomes the bot's home server (unless GUILD_ID is set):
+  // from then on, copies of the bot added to other servers stay inert.
+  if (ctx.isSetUp(guild)) ctx.pinHomeGuild(guild);
   const errors = [];
   for (const m of MODULES) {
     if (typeof m.sync !== 'function') continue;
@@ -161,8 +178,20 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
 // ----------------------------------------------------------------------------- guild lifecycle
 async function prepareGuild(guild) {
+  if (!guild.available) {
+    // Discord outage: the guild's channels/roles are not loaded. Running the modules now would
+    // treat every stored channel as deleted. GuildAvailable (below) prepares it later.
+    log.warn(`Server ${guild.id} is temporarily unavailable — it will be prepared as soon as Discord sends it.`);
+    return;
+  }
   if (!ctx.isManagedGuild(guild)) {
-    log.warn(`Ignoring server "${guild.name}" (${guild.id}) because GUILD_ID is set to ${ctx.guildId}.`);
+    const home = ctx.guildId ?? store.data.meta.homeGuildId;
+    log.warn(
+      `The bot is also in server "${guild.name}" (${guild.id}), but it only works in its home server ${home}. ` +
+        'Remove it from that server (and turn off "Public Bot" in the Developer Portal so nobody else can add it).',
+    );
+    // Remove slash commands that may have been registered there before the home server was known.
+    await guild.commands.set([]).catch(() => {});
     return;
   }
   try {
@@ -199,6 +228,41 @@ client.on(Events.GuildCreate, (guild) => {
   prepareGuild(guild).catch((err) => log.error(err));
 });
 
+// A server that was unavailable at startup (or during an outage) is ready now.
+client.on(Events.GuildAvailable, (guild) => {
+  log.info(`Server "${guild.name}" is available again.`);
+  prepareGuild(guild).catch((err) => log.error(err));
+});
+
+// If someone deletes one of the bot's persistent messages (language panel, ticket panel, info
+// post…), put it back shortly — otherwise e.g. new members would find no language buttons until
+// an admin ran /refresh. Debounced per server; syncMessages only reposts what is really missing.
+const resyncTimers = new Map();
+function isTrackedMessage(guild, messageId) {
+  const records = store.guild(guild.id).messages;
+  return Object.values(records).some((r) => r.messageIds?.includes(messageId));
+}
+function scheduleResync(guild) {
+  if (resyncTimers.has(guild.id)) return;
+  const timer = setTimeout(() => {
+    resyncTimers.delete(guild.id);
+    if (ctx.isSetUp(guild)) ctx.syncAll(guild).catch((err) => log.error(err));
+  }, 5000);
+  timer.unref?.();
+  resyncTimers.set(guild.id, timer);
+}
+client.on(Events.MessageDelete, (message) => {
+  if (message.guild && ctx.isManagedGuild(message.guild) && isTrackedMessage(message.guild, message.id)) {
+    scheduleResync(message.guild);
+  }
+});
+client.on(Events.MessageBulkDelete, (messages, channel) => {
+  const guild = channel?.guild;
+  if (guild && ctx.isManagedGuild(guild) && [...messages.keys()].some((id) => isTrackedMessage(guild, id))) {
+    scheduleResync(guild);
+  }
+});
+
 client.on(Events.Error, (err) => log.error('Client error:', err));
 client.on(Events.Warn, (msg) => log.warn(msg));
 process.on('unhandledRejection', (err) => log.error('Unhandled promise rejection:', err));
@@ -215,23 +279,31 @@ async function shutdown(signal) {
 }
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
+// Windows: closing the console window sends SIGHUP, Ctrl+Break sends SIGBREAK.
+process.on('SIGHUP', () => shutdown('SIGHUP'));
+process.on('SIGBREAK', () => shutdown('SIGBREAK'));
+// Last resort for any other exit: write changes that are still waiting in the save debounce.
+process.on('exit', () => store.flush({ onlyIfPending: true }));
 
 // ----------------------------------------------------------------------------- login
 try {
   await client.login(token);
 } catch (err) {
+  let code = EXIT_RETRY;
   if (err.code === 'TokenInvalid') {
     log.error('Discord rejected the token. Copy a fresh one from the Developer Portal (Bot → Reset Token) into .env.');
+    code = EXIT_NEEDS_FIX;
   } else if (err.code === 'DisallowedIntents' || /disallowed intents/i.test(err.message)) {
     log.error(
       'Discord refused the privileged intents. In the Developer Portal → your app → Bot, enable\n' +
         '  • SERVER MEMBERS INTENT\n  • MESSAGE CONTENT INTENT\nthen start the bot again.',
     );
+    code = EXIT_NEEDS_FIX;
   } else if (['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT'].includes(err.code ?? err.cause?.code)) {
-    log.error(`Could not reach Discord (${err.code ?? err.cause?.code}). Check the internet connection, VPN or firewall, then start the bot again.`);
+    log.error(`Could not reach Discord (${err.code ?? err.cause?.code}). Check the internet connection, VPN or firewall.`);
   } else {
     log.error('Login failed:', err);
   }
   store.flush();
-  process.exit(1);
+  process.exit(code);
 }

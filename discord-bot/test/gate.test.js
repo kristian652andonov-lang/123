@@ -196,3 +196,42 @@ test('channel keys are unique and text-channel names are already normalized', ()
     assert.equal(c.name, c.name.toLowerCase().replace(/\s+/g, '-'), c.key);
   }
 });
+
+test('a channel created by hand inside the gate category (copying its permissions) stays hidden from newcomers', () => {
+  const gateCat = plan.categories.find((c) => c.key === 'gate');
+  const synced = { key: 'gate.handmade', overwrites: gateCat.overwrites };
+  assert.ok(!has(effective(plan, synced, []), P.ViewChannel));
+  // …while the selector itself keeps its own channel-level allow.
+  assert.deepEqual(visible(plan, []), ['gate.language']);
+});
+
+test('moderators can read but not delete or pin entries in read-only staff channels (logs, staff announcements)', () => {
+  for (const key of ['staff.modlog', 'staff.serverlog', 'staff.ticketlog', 'staff.announcements', 'staff.updates']) {
+    const ch = plan.channels.find((c) => c.key === key);
+    const perms = effective(plan, ch, ['moderator']);
+    assert.ok(has(perms, P.ViewChannel), `${key} visible`);
+    assert.ok(!has(perms, P.ManageMessages), `${key}: no Manage Messages`);
+    assert.ok(!has(perms, P.PinMessages), `${key}: no Pin Messages`);
+  }
+  // In normal staff channels moderators keep their role permissions.
+  const chat = plan.channels.find((c) => c.key === 'staff.chat');
+  assert.ok(has(effective(plan, chat, ['moderator']), P.ManageMessages));
+});
+
+test('the Moderator role cannot be pinged by members', () => {
+  assert.equal(plan.roles.find((r) => r.key === 'moderator').mentionable, false);
+});
+
+test('layout validation protects the gate: private selector = error, extra public channel = warning', () => {
+  const gate = layout.gate;
+  const privateSelector = {
+    ...layout,
+    gate: { ...gate, channels: gate.channels.map((c) => (c.key === 'language' ? { ...c, everyone: false } : c)) },
+  };
+  assert.ok(validateLayout(privateSelector, config).errors.some((e) => e.includes('gate.language')));
+  const extraPublic = { ...layout, gate: { ...gate, channels: [...gate.channels, { key: 'news', name: 'news' }] } };
+  const res = validateLayout(extraPublic, config);
+  assert.deepEqual(res.errors, []);
+  assert.ok(res.warnings.some((w) => w.includes('gate.news')));
+  assert.ok(!validateLayout(layout, config).warnings.some((w) => w.includes('before choosing a language')));
+});

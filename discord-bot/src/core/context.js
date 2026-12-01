@@ -44,8 +44,26 @@ export function createContext({ client, store, log, state }) {
     /** Feature modules (filled in by index.js). */
     modules: [],
 
+    /**
+     * The server this bot runs. GUILD_ID (if set) wins; otherwise the first server that completed
+     * /setup is pinned as the home server, so a copy of the bot added to any other server does nothing
+     * (nobody can clone the Plaque Rust server with the official bot or post /wipe there).
+     */
     isManagedGuild(guild) {
-      return !!guild && (!ctx.guildId || guild.id === ctx.guildId);
+      if (!guild) return false;
+      if (ctx.guildId) return guild.id === ctx.guildId;
+      const home = store.data.meta?.homeGuildId;
+      return !home || guild.id === home;
+    },
+
+    /** Pin `guild` as the home server (no-op when GUILD_ID is set or a home server exists). */
+    pinHomeGuild(guild) {
+      if (ctx.guildId || !guild) return;
+      store.data.meta ??= {};
+      if (store.data.meta.homeGuildId) return;
+      store.data.meta.homeGuildId = guild.id;
+      store.save();
+      log.info(`"${guild.name}" (${guild.id}) is now the bot's home server; the bot ignores any other server.`);
     },
 
     /** True once /setup has completed in this guild. */

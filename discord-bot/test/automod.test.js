@@ -313,7 +313,7 @@ test('spam: a burst over maxMessages in perSeconds is removed (one bulk delete p
   assert.ok(Math.abs(author.communicationDisabledUntilTimestamp - (Date.now() + 10 * 60_000)) < 5000, 'muted for 10 minutes');
   assert.deepEqual(w.g.cases.map((c) => [c.type, c.targetId, c.moderatorId, c.durationMs]), [['mute', author.id, w.client.user.id, 600_000]]);
 
-  assert.deepEqual(notices(w, ru), [`⛔ <@${author.id}>, пожалуйста, не спамьте: ваши сообщения удалены. Вам выдан мут на 10мин.`]);
+  assert.deepEqual(notices(w, ru), [`⛔ <@${author.id}>, пожалуйста, не спамьте: ваши сообщения удалены. Вам выдан мут на 10 мин.`]);
   assert.deepEqual(notices(w, en), []);
   const [entry, ...more] = serverLog(w);
   assert.equal(more.length, 0);

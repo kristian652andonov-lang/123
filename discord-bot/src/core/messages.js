@@ -99,9 +99,19 @@ export async function syncMessages(ctx, guild, key, channel, payloads, { force =
   }
 
   for (const m of existing) if (m) await m.delete().catch(() => {});
+  // Record every message as soon as it is sent: if a later send fails, the next sync still knows
+  // (and deletes) the parts that were posted, instead of leaving orphaned duplicates behind.
+  const record = { channelId: channel.id, messageIds: [], hash: `partial:${hash}` };
+  g.messages[key] = record;
+  ctx.store.save();
   const sent = [];
-  for (const p of payloads) sent.push(await channel.send(toDiscordPayload(p)));
-  g.messages[key] = { channelId: channel.id, messageIds: sent.map((m) => m.id), hash };
+  for (const p of payloads) {
+    const message = await channel.send(toDiscordPayload(p));
+    sent.push(message);
+    record.messageIds.push(message.id);
+    ctx.store.save();
+  }
+  record.hash = hash;
   ctx.store.save();
   return { status: 'posted', messages: sent };
 }

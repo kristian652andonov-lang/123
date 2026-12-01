@@ -126,3 +126,22 @@ test('payload hash reacts to attached file bytes', () => {
   const h2 = payloadHash([{ content: 'x', files: [{ path: f, name: 'a.png' }] }]);
   assert.notEqual(h1, h2);
 });
+
+test('a repost that fails part-way records what was posted, so the next sync cleans it up (no orphans)', async () => {
+  const { ctx, guild, channel } = setup();
+  const original = channel.send.bind(channel);
+  let calls = 0;
+  channel.send = async (p) => {
+    calls++;
+    if (calls === 2) throw Object.assign(new Error('Request entity too large'), { code: 40005 });
+    return original(p);
+  };
+  await assert.rejects(syncMessages(ctx, guild, 'k', channel, [{ content: 'text' }, { content: 'banner' }]));
+  const rec = ctx.store.guild('g1').messages.k;
+  assert.equal(rec.messageIds.length, 1, 'the first part is recorded');
+  assert.ok(rec.hash.startsWith('partial:'));
+
+  channel.send = original; // the problem is fixed
+  await syncMessages(ctx, guild, 'k', channel, [{ content: 'text' }, { content: 'banner' }]);
+  assert.equal(channel.messages.cache.size, 2, 'the half-posted part was replaced, nothing duplicated');
+});

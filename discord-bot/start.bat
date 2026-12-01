@@ -32,7 +32,15 @@ if not exist "node_modules" (
 
 :run
 node src\index.js
+set "CODE=%ERRORLEVEL%"
+if "%CODE%"=="2" (
+  echo.
+  echo The bot stopped because a setting needs fixing - read the message above.
+  echo Fix it, then press any key to start the bot again.
+  pause >nul
+  goto run
+)
 echo.
-echo The bot has stopped. Press any key to start it again, or close this window.
-pause >nul
+echo The bot stopped (code %CODE%). It restarts by itself in 15 seconds - close this window to stop it.
+timeout /t 15 /nobreak >nul
 goto run

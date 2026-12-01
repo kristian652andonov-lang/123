@@ -80,6 +80,12 @@ function channelOverwrites(def, where, moderatorsSeeBoth) {
     if (def.reactions === false) everyone.deny.push('AddReactions');
   }
   if (def.locked && VOICE_LIKE.has(type)) everyone.deny.push('Connect');
+  // Read-only staff channels (mod-log, server-log, ticket-log, staff announcements…) are the
+  // record of what staff did: moderators may read them but not delete or (un)pin entries there.
+  if (where.staffOnly && def.readonly) {
+    const moderator = list.find((o) => o.target === 'moderator');
+    if (moderator) moderator.deny.push('ManageMessages', 'PinMessages');
+  }
   return list.map((o) => ow(o.target, o.allow, o.deny));
 }
 
@@ -129,7 +135,9 @@ export function buildPlan(layout, config) {
       color: config?.staff?.moderator?.color ?? null,
       permissions: [...MODERATOR_PERMISSIONS],
       hoist: true,
-      mentionable: true,
+      // Not mentionable: members can't spam-ping all moderators. The bot (Administrator) can still
+      // ping the role, e.g. for new tickets.
+      mentionable: false,
     },
     ...LANGS.map((lang) => ({
       key: lang,
@@ -170,7 +178,10 @@ export function buildPlan(layout, config) {
     name: pickLang(layout?.gate?.name ?? 'IMPORTANT', 'en'),
     scope: 'gate',
     lang: null,
-    overwrites: [],
+    // Hidden by default: a channel someone creates here by hand (it copies the category's
+    // permissions) must not become visible to newcomers. The selector has its own channel-level
+    // allow, and Discord shows a category whenever one of its channels is visible.
+    overwrites: [ow('everyone', [], ['ViewChannel'])],
     channels: gateChannels,
   });
 
@@ -266,6 +277,20 @@ export function validateLayout(layout, config) {
   }
   for (const key of BOT_CHANNEL_KEYS.required) {
     if (!seen.has(key)) errors.push(`The layout must contain the channel "${key}" (used by the bot).`);
+  }
+  // The language gate: the selector must be public, and nothing else may be.
+  const everyoneAllowsView = (ch) =>
+    ch.overwrites.some((o) => o.target === 'everyone' && o.allow.includes('ViewChannel'));
+  const selector = plan.channels.find((c) => c.key === 'gate.language');
+  if (selector && !everyoneAllowsView(selector)) {
+    errors.push('The language selector (gate.language) must be visible to everyone — remove `everyone: false` from it.');
+  }
+  for (const ch of plan.channels) {
+    if (ch.key !== 'gate.language' && everyoneAllowsView(ch)) {
+      warnings.push(
+        `New members will see "${ch.key}" before choosing a language. If it belongs to one language, add perLanguage: true.`,
+      );
+    }
   }
   for (const base of BOT_CHANNEL_KEYS.perLanguage) {
     for (const lang of LANGS) {

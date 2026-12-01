@@ -47,7 +47,7 @@ export function parseDuration(input) {
 
 const UNIT_LABELS = {
   en: { d: 'd', h: 'h', m: 'm', s: 's' },
-  ru: { d: 'д', h: 'ч', m: 'мин', s: 'сек' },
+  ru: { d: ' д', h: ' ч', m: ' мин', s: ' сек' },
 };
 
 /**
