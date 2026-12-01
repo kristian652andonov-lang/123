@@ -6,19 +6,7 @@ import { createStore } from './core/store.js';
 import { createContext } from './core/context.js';
 import { loadSettings } from './core/loader.js';
 import { COMMON, tr } from './core/i18n.js';
-
-import setup from './features/setup.js';
-import content from './features/content.js';
-import language from './features/language.js';
-import welcome from './features/welcome.js';
-import moderation from './features/moderation/index.js';
-import automod from './features/automod.js';
-import serverlog from './features/serverlog.js';
-import tickets from './features/tickets.js';
-import tempvoice from './features/tempvoice.js';
-
-// Order matters for sync(): channel content first, then panels.
-const MODULES = [setup, content, language, welcome, moderation, automod, serverlog, tickets, tempvoice];
+import { MODULES } from './features/index.js';
 
 // ----------------------------------------------------------------------------- settings
 const state = {
