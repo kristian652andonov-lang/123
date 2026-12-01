@@ -19,7 +19,11 @@ To use a different picture, replace the file (keep the name), or change the name
 
 **Different picture per language:** add e.g. `banner.ru.png` / `banner.en.png` or
 `welcome.ru.gif` / `welcome.en.gif`. They are used for that language instead of the
-normal one. A GIF works too, e.g. an animated `welcome.gif`.
+normal one.
+
+**Animated GIF:** replace `welcome.png` with `welcome.gif` (delete the `.png`, because
+`.png` is tried first), or write the full name in `config/config.js`, e.g.
+`welcome: 'welcome.gif'`.
 
 ## Custom emojis (`emojis/` folder)
 
@@ -42,5 +46,8 @@ used instead:
 
 ✅ = already added from your gallery.
 
-After adding or changing pictures: run `/setup` again (for the server icon and emojis)
-or `/refresh` (for posts), or just restart the bot.
+After adding or changing pictures:
+- the **server icon** and **custom emojis** update when you run `/setup` (a changed emoji
+  picture is uploaded again);
+- **posts and panels** (info, language panel, welcome, wipe) update with `/refresh`;
+- the **bot's avatar** updates the next time the bot starts.

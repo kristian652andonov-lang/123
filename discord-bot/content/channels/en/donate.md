@@ -24,7 +24,7 @@ Our servers run thanks to the support of our players. If you enjoy playing with 
 {emoji:store} **Store:** <{link:store}>
 
 **Good to know**
-- Store items are cosmetic and quality-of-life only: they give no advantage over other players and don't break the balance.
+- What each item includes and what it costs is listed in the store. If anything is unclear, ask before you buy.
 - Before paying, make sure the purchase is for the right server and your own Steam account.
 - Only buy from the official store. Staff never sell anything in DMs and never ask for your account details.
 - For questions about payments or purchases, open a ticket in {channel:tickets}. Include a link to your Steam profile and, if you have one, the order number.

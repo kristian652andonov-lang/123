@@ -70,7 +70,10 @@ extract it, and open the `discord-bot` folder.
    - **Reset Token** → copy the token (keep it secret — it controls your bot).
    - Scroll to **Privileged Gateway Intents** and turn ON **SERVER MEMBERS INTENT** and
      **MESSAGE CONTENT INTENT** → **Save Changes**.
-3. Left menu **General Information** → copy the **Application ID**.
+3. Left menu **Installation** → set **Install Link** to **None** → **Save Changes**. Then
+   **Bot** → turn **Public Bot** OFF → **Save Changes**. Only you can add the bot to a server
+   now; otherwise anyone who knows its ID could add it to their own server.
+4. Left menu **General Information** → copy the **Application ID**.
 
 ### 4. Create your server and invite the bot
 1. In Discord: **+** (Add a Server) → **Create My Own** → **For a club or community** → name it.
@@ -93,6 +96,10 @@ extract it, and open the `discord-bot` folder.
 - The texts live in **`content/`**:
   - `content/channels/ru/info.md` / `content/channels/en/info.md`: the info posts.
   - `rules.md` and the other files: rules, donate, verify-tag, amnesty, become-media.
+    ⚠ These are **examples**, for instance the 30-day amnesty rule and the verify-tag bonus.
+    Read `donate.md`, `amnesty.md`, `verify.md` and `becomemedia.md` in both `ru/` and `en/`
+    and change them to your real rules before you run `/setup`. Everyone can see them
+    straight away.
   - `content/templates/welcome.ru.md` / `welcome.en.md`: the welcome message.
   - `language-panel.md`, `tickets-panel.*.md`: the panels.
 
@@ -112,6 +119,9 @@ extract it, and open the `discord-bot` folder.
   npm start
   ```
 - Optional: `npm run check` checks your settings, texts and pictures without starting the bot.
+- `.env` also has an optional `GUILD_ID`. You can leave it empty. The first server where you
+  run `/setup` becomes the bot's **home server**, and the bot does nothing in any other
+  server.
 
 You should see `Logged in as …` and `Ready.` in the window. Keep the window open, because
 the bot only works while it's running.
@@ -119,8 +129,14 @@ the bot only works while it's running.
 ### 7. Build the server
 1. In Discord: **Server Settings → Roles** → drag the bot's role to the **very top**.
 2. In any channel, type **`/setup`**, pick the option **`clean: True`** and press Enter.
-   On a fresh server, `clean` removes Discord's default `#general` and voice channels.
-3. Wait 1–2 minutes and read the report. That's it!
+   The bot builds every role, category and channel (1–2 minutes) and shows a report. A copy
+   of the report is also posted in **💬・staff-chat**.
+3. Because `clean` was on, the report also lists the channels that are **not** in the layout,
+   with a **Delete** button. On a fresh server these are Discord's default `#general` and
+   `General`. Check the list and press the button. The channel you are in is deleted a
+   minute later.
+   ⚠ `clean` deletes **every** channel and category that is not in `config/layout.js`,
+   together with its messages. Use it on a new server, and always read the list first.
 4. Give yourself or your staff the **👑 Admin** or **🛡️ Moderator** role.
 5. Test with a second Discord account: it should only see the server-selection channel.
 
@@ -133,15 +149,18 @@ the bot only works while it's running.
 | Announce a wipe | `/wipe promocode:CODE` → check the preview → **Post** |
 | Change a text (info, rules, welcome, wipe post, panels) | edit the file in `content/`, then `/refresh` |
 | Change links, the server IP or game servers | edit `config/config.js`, then `/refresh` |
-| Rename / add / remove channels | edit `config/layout.js`, then `/setup` |
-| Change pictures | replace the file in `assets/`, then `/refresh` (`/setup` for icon and emojis) |
+| Rename / add channels | edit `config/layout.js`, then `/setup` |
+| Remove a channel | delete it in Discord (removing it from `config/layout.js` only makes the bot stop managing it), or run `/setup clean:True`, which shows a list before deleting |
+| Change pictures | replace the file in `assets/`: `/setup` updates the server icon and emojis, `/refresh` updates posts and panels, and the bot's avatar changes the next time the bot starts |
+| Make someone a moderator | give them **🛡️ Moderator**. Like everyone else, they pick a language with the buttons and only see that section. To show moderators both sections, set `staff.moderatorsSeeBothLanguages: true` in `config/config.js` |
+| Add another bot (e.g. a music bot) | give it **both** language roles (🇷🇺 and 🇬🇧) so it can see and join both sections. Bots may hold both. For staff channels, also give it 🛡️ Moderator |
 | Post as the bot | `/say` |
 
 ### Commands
 
 | Command | Who | What it does |
 |---|---|---|
-| `/setup [clean]` | Admin | Builds or repairs the whole server. Safe to run again. |
+| `/setup [clean]` | Admin | Builds or repairs the whole server. Safe to run again. With `clean: True` it also offers to delete the channels that are not in the layout (shows the list first) |
 | `/refresh` | Admin | Re-reads the config and texts, and updates all posts and panels |
 | `/wipe promocode [server_ip] [note]` | Admin | Wipe announcement in every wipe channel: promocode, server IP, store and Discord links. Shows a preview first. `server_ip` overrides the IP from the config for this one post |
 | `/ban user [reason] [duration] [delete_messages]` | Ban Members | Ban. With a `duration` (e.g. `7d`) the ban is temporary |
@@ -154,11 +173,11 @@ the bot only works while it's running.
 | `/warnings user` · `/delwarn case_id` · `/clearwarns user` | Timeout Members | View, remove or clear warnings |
 | `/purge amount [user] [contains]` | Manage Messages | Delete up to 100 recent messages (pinned ones are kept) |
 | `/slowmode seconds [channel]` | Timeout Members | Slowmode (0 = off) |
-| `/lock [channel] [reason]` · `/unlock …` | Timeout Members | Stop or allow members writing in a channel (staff can still write) |
+| `/lock [channel] [reason]` · `/unlock …` | Timeout Members | Stop or allow members writing in a channel (staff can still write). Read-only channels (rules, wipe, logs…) can't be locked or opened |
 | `/nick user [nickname]` | Manage Nicknames | Change or reset a nickname |
 | `/case id` · `/modlogs user` | Timeout Members | Show a case, or a member's history |
 | `/userinfo [user]` · `/serverinfo` | everyone | Info |
-| `/say message [channel]` | Manage Server | Post a message as the bot (`\n` = new line) |
+| `/say message [channel]` | Admin | Post a message as the bot (`\n` = new line) |
 | `/ticket add/remove/close` | staff / ticket owner | Manage a ticket |
 
 ---
@@ -167,7 +186,10 @@ the bot only works while it's running.
 
 The bot works only while it is running. If you close the window, the buttons, welcome
 messages and automod stop. Options:
-- Leave your PC on with `start.bat` running.
+- Leave your PC on with `start.bat` running. It restarts the bot by itself if the bot crashes
+  or the internet drops. It only waits for a key press when a setting needs fixing.
+  Don't click inside the window: selecting text there pauses the bot until you press **Esc**.
+  This is a Windows console feature.
 - Rent a small VPS (any cheap Linux server). Copy the folder there, then run:
   ```bash
   npm install
@@ -179,9 +201,13 @@ messages and automod stop. Options:
   pm2 start src/index.js --name discord-bot
   ```
   ```bash
-  pm2 save && pm2 startup
+  pm2 startup
   ```
-  The bot now restarts automatically. All its data is in `data/db.json`.
+  If `pm2 startup` prints a command (starting with `sudo env PATH=…`), copy and run it, then:
+  ```bash
+  pm2 save
+  ```
+  The bot now starts by itself after a reboot. All its data is in `data/db.json`.
   Copy that file if you move the bot.
 
 ## Troubleshooting
@@ -192,8 +218,12 @@ messages and automod stop. Options:
 | `Discord rejected the token` | Developer Portal → Bot → **Reset Token**, paste the new one into `.env` |
 | Slash commands don't appear | Wait a minute, press Ctrl+R in Discord. If they still don't appear, invite the bot again with the link from step 4 |
 | "My role is not high enough" | Server Settings → Roles → drag the bot's role to the top |
-| New members still see `#general` | Run `/setup clean: True`, or delete that channel |
-| "Community could not be enabled" | Turn it on yourself in Server Settings → Enable Community, then run `/setup` again. Until then, the announcement, forum and stage channels are normal channels |
+| New members still see `#general` | Delete that channel, or run `/setup clean: True` and confirm the list |
+| The `/setup` report says Community mode could not be turned on | Turn it on yourself: Server Settings → Enable Community. In the wizard, pick **📕・правила** as the Rules channel and **📢・discord-updates** as the Community Updates channel. Don't pick "Create one for me": that makes channels new members can see. Then run `/setup`. The announcement channels are converted automatically. The forum (💡 ideas) and stage (Трибуна / Tribune) stand-ins can't be converted: delete them and run `/setup` again |
+| A music or other bot can't join the voice channels | Give it both language roles (see *Everyday use*) |
+| A new moderator "can't see the server" | They need to pick a language with the buttons, like everyone else |
+| Commands don't appear in a second server | The bot only works in its home server, the first one where `/setup` ran (or `GUILD_ID` in `.env`) |
+| The bot stopped answering ("This interaction failed") and its window shows *Select* in the title | Text in the console window is selected. Press **Esc** |
 | You (the owner) see both languages | That's normal: owners and admins see everything. Test with a second account |
 | An info post didn't update | `/refresh`. If you deleted it by hand, `/refresh` posts it again |
 

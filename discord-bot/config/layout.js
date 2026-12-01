@@ -3,14 +3,25 @@
 //
 //  • name: one string (same for both languages) or { ru: '…', en: '…' }.
 //  • key:  how the bot recognises a channel. Keys marked "used by the bot" must
-//          stay (you can still rename the channel). Everything else can be
-//          renamed, removed, reordered or added freely — just re-run /setup.
+//          stay (you can still rename the channel). The texts in content/ also link
+//          to chat, teammates, amnesty, becomemedia, mediacontent, rules, info and
+//          tickets — if you remove one of those, edit the texts that mention it.
+//          Everything else can be renamed, reordered or added freely — re-run /setup.
 //  • type: 'text' (default) | 'announcement' | 'forum' | 'voice' | 'stage'
 //  • readonly: members can read but not write (admins and the bot can).
 //  • reactions: false → members can't add reactions either (readonly channels only).
 //  • locked: (voice) visible, but nobody can join — used for divider lines.
 //  • tempVoiceHub: (voice) joining it creates a personal voice channel.
 //  • topic: channel description (text channels), string or { ru, en }.
+//  • gate channels only:
+//      perLanguage: true → one copy per language, each visible only to that language
+//      without perLanguage the channel is visible to EVERYONE, even before choosing a
+//      language — only the language selector should be like that (npm run check warns).
+//  • staff channels only: adminOnly: true → hidden from moderators too (admins only).
+//
+//  Removing a channel from this file does NOT delete it in Discord: the bot just stops
+//  managing it (members who could see it still can). Delete it in Discord, or run
+//  /setup clean:true — it lists everything that is not in this file and asks before deleting.
 //
 //  Text-channel names: Discord turns them lowercase and replaces spaces with "-".
 //  The bold-italic capitals (𝘼…𝙕) are special Unicode letters, so they stay as is.
@@ -31,7 +42,7 @@ export default {
         everyone: true,
         readonly: true,
         reactions: false,
-        topic: 'Выберите язык • Choose your language',
+        topic: 'Выбери язык • Choose your language',
       },
       {
         key: 'welcome', // used by the bot (welcome messages)

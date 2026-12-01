@@ -30,8 +30,8 @@ export default {
       ru: { label: 'Русский', emoji: '🇷🇺' },
       en: { label: 'English', emoji: '🇬🇧' },
     },
-    // Picture shown above the selection panel (a file in assets/, see assets/README.md).
-    // Set to null for no picture.
+    // Picture shown above the selection panel: a name from `assets` below (e.g. 'bannerWide')
+    // or a file name in assets/ (see assets/README.md). null = no picture.
     panelImage: 'banner-wide',
   },
 
@@ -112,7 +112,7 @@ export default {
   assets: {
     logo: 'logo', // PR monogram → server icon, bot avatar, small icon on embeds
     banner: 'banner', // PLAQUE RUST banner under the info posts
-    bannerWide: 'banner-wide', // wide PR + PLAQUE RUST banner (language panel, see language.panelImage)
+    bannerWide: 'banner-wide', // wide PR + PLAQUE RUST banner (used by /wipe posts via wipe.image; the language panel uses language.panelImage)
     welcome: 'welcome', // slim PLAQUE RUST banner under every welcome message
     welcomeThumbnail: 'backpack', // small picture in the top-right corner of welcome messages (null = none)
   },
@@ -141,8 +141,10 @@ export default {
     // Delete Discord's own "X joined the server" messages.
     deleteJoinMessages: true,
     // When to post the custom welcome:
-    //  'language' → when the member picks a language (in that language's welcome channel)
-    //  'join'     → as soon as they join (in BOTH welcome channels)
+    //  'language' → when the member picks a language, in that language's welcome channel (recommended:
+    //               the member sees it right away and gets the ping)
+    //  'join'     → as soon as they join, in BOTH welcome channels. New members can't see those
+    //               channels until they pick a language, so they see it later and get no ping.
     trigger: 'language',
     // Also @mention the member above the embed (mentions inside embeds don't notify).
     pingUser: true,
