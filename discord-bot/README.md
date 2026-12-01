@@ -141,8 +141,8 @@ the bot only works while it's running.
    of the report is also posted in **💬・staff-chat**.
 3. Because `clean` was on, the report also lists the channels that are **not** in the layout,
    with a **Delete** button. On a fresh server these are Discord's default `#general` and
-   `General` channels and their two categories. Check the list and press the button. The channel you are in is deleted a
-   minute later.
+   `General` channels and their two categories. Check the list and press the button. The
+   channel you are in is deleted a minute later.
    ⚠ `clean` deletes **every** channel and category that is not in `config/layout.js`,
    together with its messages. Use it on a new server, and always read the list first.
 4. Give yourself or your staff the **👑 Admin** or **🛡️ Moderator** role.
@@ -216,8 +216,8 @@ messages and automod stop. Options:
   ```bash
   pm2 save
   ```
-  The bot now starts by itself after a reboot. All its data is in `data/db.json`.
-  Copy that file if you move the bot.
+  The bot now starts by itself after a reboot. All its data is in the `data` folder
+  (`db.json` and the ticket transcripts). Copy that folder if you move the bot.
 
 ## Troubleshooting
 
@@ -235,7 +235,7 @@ messages and automod stop. Options:
 | Commands don't appear in a second server | The bot only works in its home server, the first one where `/setup` ran (or `GUILD_ID` in `.env`) |
 | The bot stopped answering ("This interaction failed") and its window shows *Select* in the title | Text in the console window is selected. Press **Esc** |
 | You (the owner) see both languages | That's normal: owners and admins see everything. Test with a second account |
-| An info post didn't update | `/refresh`. If you deleted it by hand, `/refresh` posts it again |
+| An info post didn't update | Run `/refresh`. If a post or panel was deleted by hand, the bot puts it back by itself within a few seconds |
 
 ## Files
 
