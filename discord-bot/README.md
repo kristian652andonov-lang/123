@@ -73,8 +73,9 @@ extract it, and open the `discord-bot` folder.
    (`permissions=8` = Administrator. It is needed to create channels and roles, and to turn on Community mode.)
 
 ### 5. Add your pictures and texts
-- Put your logo, banner and welcome picture in **`assets/`**. The names to use are in
-  [`assets/README.md`](assets/README.md).
+- Your Plaque Rust logo, banners and backpack mascot are already in **`assets/`**.
+  [`assets/README.md`](assets/README.md) says which picture appears where and how to
+  swap one.
 - Open **`config/config.js`** (Notepad is fine) and put in your real links (store, VK,
   TikTok, website) and your game servers (name + connect address).
 - The texts live in **`content/`**:

@@ -10,7 +10,8 @@
 
 export default {
   // Colour of the bot's embeds (the stripe on the left side of a message box).
-  brandColor: '#7CB342',
+  // Plaque Rust slime green (sampled from the logo).
+  brandColor: '#7DF022',
 
   // Language used for staff-only messages (mod-log, server-log, ticket-log): 'en' or 'ru'.
   staffLanguage: 'en',
@@ -31,7 +32,7 @@ export default {
     },
     // Picture shown above the selection panel (a file in assets/, see assets/README.md).
     // Set to null for no picture.
-    panelImage: 'banner',
+    panelImage: 'banner-wide',
   },
 
   // ---------------------------------------------------------------------------
@@ -63,12 +64,13 @@ export default {
   // ---------------------------------------------------------------------------
   //  GAME SERVERS — listed in the info posts by {servers}
   // ---------------------------------------------------------------------------
+  // ⚠ Placeholders — put your real server names and connect addresses here.
   servers: [
-    { name: 'MyRust — Green X2', address: 'green.example.com' },
-    { name: 'MyRust — Build & Creative', address: 'build.example.com' },
-    { name: 'MyRust — PvE X5 & Quests & Raidbase', address: 'pve.example.com' },
-    { name: 'MyRust — White Battlefield & UKN & AimTrain', address: 'white.example.com' },
-    { name: 'MyRust — Blue Classic', address: 'blue.example.com' },
+    { name: 'Plaque Rust — Main X2', address: 'main.example.com' },
+    { name: 'Plaque Rust — Build & Creative', address: 'build.example.com' },
+    { name: 'Plaque Rust — PvE X5', address: 'pve.example.com' },
+    { name: 'Plaque Rust — Battlefield & AimTrain', address: 'battlefield.example.com' },
+    { name: 'Plaque Rust — Classic', address: 'classic.example.com' },
   ],
   // How one server line looks. Placeholders: {name} {address} and any {emoji:...}
   serverLine: '{name} | connect {address} {emoji:signal}',
@@ -78,6 +80,7 @@ export default {
   //  /setup uploads it as a server emoji and uses it. Otherwise this fallback is used.
   // ---------------------------------------------------------------------------
   emojiFallbacks: {
+    plaque: '☣️', // the PR logo (assets/emojis/plaque.png)
     online: '🟢',
     store: '🛒',
     vk: '💙',
@@ -92,9 +95,11 @@ export default {
   //  IMAGES — file names inside assets/ (extension optional: .png .gif .jpg .jpeg .webp)
   // ---------------------------------------------------------------------------
   assets: {
-    logo: 'logo', // server icon, bot avatar, small icon on embeds
-    banner: 'banner', // under the info posts (like the ROSE RUST banner) and on the language panel
-    welcome: 'welcome', // big picture under every welcome message
+    logo: 'logo', // PR monogram → server icon, bot avatar, small icon on embeds
+    banner: 'banner', // PLAQUE RUST banner under the info posts
+    bannerWide: 'banner-wide', // wide PR + PLAQUE RUST banner (language panel, see language.panelImage)
+    welcome: 'welcome', // slim PLAQUE RUST banner under every welcome message
+    welcomeThumbnail: 'backpack', // small picture in the top-right corner of welcome messages (null = none)
   },
   branding: {
     setServerIcon: true, // /setup uses assets/logo as the server icon
