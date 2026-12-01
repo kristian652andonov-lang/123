@@ -8,14 +8,24 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ButtonStyle, ComponentType, DiscordjsError, DiscordjsErrorCodes, Events, MessageFlags, MessageType } from 'discord.js';
+import {
+  AuditLogEvent,
+  ButtonStyle,
+  ComponentType,
+  DiscordjsError,
+  DiscordjsErrorCodes,
+  Events,
+  MessageFlags,
+  MessageType,
+} from 'discord.js';
 import setup from '../src/features/setup.js';
-import language, { enforceOneLanguage } from '../src/features/language.js';
+import language, { AUDIT_RETRY_MS, COOLDOWN_MS, enforceOneLanguage } from '../src/features/language.js';
 import welcome, { postWelcome } from '../src/features/welcome.js';
 import { COMMON, LANGS, tr } from '../src/core/i18n.js';
 import { resolveAsset } from '../src/core/assets.js';
 import { PATHS } from '../src/core/paths.js';
 import {
+  addAuditLogEntry,
   addRole,
   createButton,
   createChatInput,
@@ -32,6 +42,7 @@ import {
   removeMessage,
   removeRole,
   routeInteraction,
+  setMemberNickname,
   setMemberRoles,
   textOf,
   visibleChannels,
@@ -151,6 +162,42 @@ async function changeRolesByHand(w, member, roles, { uncached = false } = {}) {
   return w.client.calls.ofKind('member', mark);
 }
 
+/**
+ * Discord writes the audit-log entry of a role change: `executor` added `roles` to `member` (`ago` ms ago).
+ * (The fake only writes bans and kicks by itself.)
+ */
+function rolesAddedInAuditLog(w, member, roles, { executor = w.owner, ago = 0 } = {}) {
+  return addAuditLogEntry(w.guild, {
+    action: AuditLogEvent.MemberRoleUpdate,
+    target: member,
+    executor,
+    createdTimestamp: Date.now() - ago,
+    changes: [{ key: '$add', new: roles.map((r) => ({ id: r.id, name: r.name })) }],
+  });
+}
+
+/**
+ * The member as discord.js still has it cached while Discord's own update is on its way (GuildMemberRoleManager
+ * add/remove resolve with a copy; the cache changes when the gateway event arrives): a copy that keeps the roles
+ * it had. Role requests made through it still reach the real member, as Discord changes roles by member id.
+ */
+function staleCopy(member) {
+  const copy = member._clone();
+  copy.roles.add = (roles, reason) => member.roles.add(roles, reason);
+  copy.roles.remove = (roles, reason) => member.roles.remove(roles, reason);
+  return copy;
+}
+
+/** A gate for `client.calls.on(op, () => gate.wait)`: requests wait until `open()`. */
+function makeGate() {
+  let open;
+  const wait = new Promise((resolve) => (open = resolve));
+  return { wait, open };
+}
+
+/** Bulk member loads (guild.members.fetch() without a user), not the single-member fetches. */
+const bulkMemberLoads = (w, mark) => w.client.calls.find('members.fetch', mark).filter((e) => !e.targetId).length;
+
 const done = (w, lang) =>
   lang === 'en'
     ? `✅ Done! Your language: 🇬🇧 **English**\nThe server channels are open now. Take a look around:\n` +
@@ -233,6 +280,26 @@ test('panel: language.panelImage null → the text embed only, no file', async (
   assert.equal(panel.embeds.length, 1);
   assert.equal(panel.embeds[0].title, '🌍 Выбор языка • Language selection');
   assert.equal(panel.attachments.size, 0);
+});
+
+test('panel: language.panelImage may name an entry of config.assets, like wipe.image and `npm run check` — "bannerWide" → assets/banner-wide.png, and changing assets.bannerWide changes the panel; an unknown name → no picture', async (t) => {
+  const byKey = await world(t, { config: { language: { panelImage: 'bannerWide' } } });
+  assert.equal(byKey.ctx.config.assets.bannerWide, 'banner-wide', 'shipped config');
+  const panel = await syncPanel(byKey);
+  assert.equal(panel.embeds.length, 2);
+  assert.equal(panel.embeds[0].image.url, 'attachment://banner.png');
+  assert.deepEqual(attachmentsOf(panel), [['banner.png', resolveAsset('banner-wide')]]);
+  assertAttachmentRefs(panel);
+
+  const renamed = await world(t, { config: { language: { panelImage: 'bannerWide' }, assets: { bannerWide: 'logo' } } });
+  const other = await syncPanel(renamed);
+  assert.deepEqual(attachmentsOf(other), [['banner.png', resolveAsset('logo')]], 'the picture the assets entry names now');
+  assert.ok(resolveAsset('logo'));
+
+  const unknown = await world(t, { config: { language: { panelImage: 'no-such-picture' } } });
+  const plain = await syncPanel(unknown);
+  assert.equal(plain.embeds.length, 1, 'the text embed only');
+  assert.equal(plain.attachments.size, 0);
 });
 
 test('panel: without content/templates/language-panel.md → a short built-in bilingual text and a console warning', async (t) => {
@@ -360,33 +427,63 @@ test('button: pressing the language you already have → "already" in that langu
   assert.equal(switched.roleRequests.length, 1, 'switching right after "already" is not throttled');
 });
 
-test('button: cooldown — another change within 3 s is refused (in the language pressed), per member; after 3 s it works', async (t) => {
+test('button: the first pick is immediate; after a change the member waits 30 s before switching again (told how long, in the language pressed), per member; pressing the current language is never throttled', async (t) => {
   const w = await world(t);
   await syncPanel(w);
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-  const m = createMember(w.guild, { username: 'quick', roles: [role(w, 'ru')] });
+  assert.equal(COOLDOWN_MS, 30_000);
+  const m = createMember(w.guild, { username: 'quick' }); // a newcomer: no language yet
 
-  assert.equal((await press(w, m, 'en')).roleRequests.length, 1);
+  assert.equal((await press(w, m, 'en')).roleRequests.length, 1, 'the first pick: at once');
   const tooSoon = await press(w, m, 'ru');
-  assert.equal(tooSoon.text, '⏳ Не так быстро! Подожди пару секунд и попробуй ещё раз.');
+  assert.equal(tooSoon.text, '⏳ Не так быстро! Сменить язык снова можно через 30 сек.');
   assert.deepEqual(tooSoon.types, ['reply']);
   assert.equal(tooSoon.interaction.ephemeral, true);
+  assert.deepEqual(tooSoon.interaction.lastResponse.payload.allowedMentions, { parse: [] });
   assert.deepEqual(tooSoon.roleRequests, []);
   assert.deepEqual(roleIds(m), ids(role(w, 'en')));
+  const already = await press(w, m, 'en');
+  assert.equal(already.text, '✅ You already have 🇬🇧 **English**. To switch, just press the other button.', 'the friendly answer, not the wait');
 
-  t.mock.timers.tick(2999);
-  const stillTooSoon = await press(w, m, 'ru');
-  assert.equal(stillTooSoon.text, '⏳ Не так быстро! Подожди пару секунд и попробуй ещё раз.');
-  const other = createMember(w.guild, { username: 'other' });
+  t.mock.timers.tick(COOLDOWN_MS - 1000);
+  assert.equal((await press(w, m, 'ru')).text, '⏳ Не так быстро! Сменить язык снова можно через 1 сек.');
+  t.mock.timers.tick(999);
+  const lastMoment = await press(w, m, 'ru');
+  assert.equal(lastMoment.text, '⏳ Не так быстро! Сменить язык снова можно через 1 сек.');
+  assert.deepEqual(lastMoment.roleRequests, []);
+  const other = createMember(w.guild, { username: 'other', roles: [role(w, 'ru')] });
   assert.equal((await press(w, other, 'en')).roleRequests.length, 1, 'other members are not throttled');
-  const otherTooSoon = await press(w, other, 'ru');
-  assert.equal(otherTooSoon.text, '⏳ Не так быстро! Подожди пару секунд и попробуй ещё раз.');
 
   t.mock.timers.tick(1);
   const later = await press(w, m, 'ru');
   assert.equal(later.roleRequests.length, 1);
   assert.equal(later.text, done(w, 'ru'));
   assert.deepEqual(roleIds(m), ids(role(w, 'ru')));
+  assert.equal(
+    (await press(w, m, 'en')).text,
+    '⏳ Not so fast! You can switch your language again in 30 s.',
+    'the wait starts again with every change (in English when 🇬🇧 is pressed)',
+  );
+});
+
+test('button: a second click while the first change is still on its way → the wait message, one request only', async (t) => {
+  const w = await world(t);
+  await syncPanel(w);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const m = createMember(w.guild, { username: 'double' });
+  const gate = makeGate();
+  w.client.calls.on('member.edit', () => gate.wait, { times: 1 }); // the role change takes a moment to reach Discord
+
+  const mark = w.client.calls.mark();
+  const first = press(w, m, 'en');
+  await flushAsync();
+  const second = await press(w, m, 'en');
+  assert.equal(second.text, '⏳ Not so fast! You can switch your language again in 30 s.');
+  assert.deepEqual(second.roleRequests, []);
+  gate.open();
+  assert.equal((await first).text, done(w, 'en'));
+  assert.deepEqual(w.client.calls.describe(w.client.calls.ofKind('member', mark)), ['member.edit double {roles}']);
+  assert.deepEqual(roleIds(m), ids(role(w, 'en')));
 });
 
 test('button + welcome: switching back and forth welcomes a member at most once per language', async (t) => {
@@ -398,7 +495,7 @@ test('button + welcome: switching back and forth welcomes a member at most once 
     const r = await press(w, m, lang);
     assert.equal(r.roleRequests.length, 1, `${lang}: changed`);
     assert.deepEqual(roleIds(m), ids(role(w, lang)));
-    t.mock.timers.tick(3000);
+    t.mock.timers.tick(COOLDOWN_MS);
   }
   assert.equal(welcomes(w, 'en').length, 1);
   assert.equal(welcomes(w, 'ru').length, 1);
@@ -414,6 +511,25 @@ test('button: a member holding both languages (given by hand) picks one → only
   assert.equal(r.roleRequests.length, 1);
   assert.deepEqual(roleIds(m), ids(vip, role(w, 'en')));
   assert.equal(r.text, done(w, 'en'));
+});
+
+test('button: the "done" reply links only the chosen language\'s rules / info / chat channels that exist; with none, no "take a look" line', async (t) => {
+  const w = await world(t);
+  await syncPanel(w);
+  const rules = mention(w, 'en.rules');
+  const info = mention(w, 'en.info');
+  removeChannel(channel(w, 'en.chat')); // taken out of the layout, or deleted by hand
+  const r = await press(w, createMember(w.guild, { username: 'nochat' }), 'en');
+  assert.equal(
+    r.text,
+    `✅ Done! Your language: 🇬🇧 **English**\nThe server channels are open now. Take a look around:\n📕 ${rules} · 📣 ${info}`,
+  );
+  assert.ok(!r.text.includes('#chat'), 'no dead "#chat" text');
+
+  for (const key of ['rules', 'info', 'chat']) removeChannel(channel(w, `ru.${key}`));
+  const none = await press(w, createMember(w.guild, { username: 'nolinks' }), 'ru');
+  assert.equal(none.text, '✅ Готово! Твой язык: 🇷🇺 **Русский**\nКаналы сервера теперь открыты.');
+  assert.deepEqual(none.interaction.responses.at(-1).payload.allowedMentions, { parse: [] });
 });
 
 test('button: before /setup, or with a language role deleted by hand → "not set up" in the member\'s language, no request', async (t) => {
@@ -492,6 +608,10 @@ test('button: Discord refuses the change (50013) although the bot looked high en
   assert.equal(welcomes(w, 'en').length, 0);
   assert.ok(w.logs.has('Cannot give or take', 'warn'));
   assert.deepEqual(w.logs.of('error'), [], 'an expected failure, handled by the module');
+
+  const again = await press(w, m, 'en');
+  assert.equal(again.roleRequests.length, 1, 'nothing changed, so there is nothing to wait for');
+  assert.equal(again.text, done(w, 'en'));
 });
 
 test('button: any other failure of the role change reaches the router → logged, generic error follow-up, no welcome', async (t) => {
@@ -507,6 +627,8 @@ test('button: any other failure of the role change reaches the router → logged
   assert.ok(w.logs.has('Interaction failed (lang:set:en)', 'error'));
   assert.deepEqual(roleIds(m), []);
   assert.equal(welcomes(w, 'en').length, 0);
+  assert.equal((await press(w, m, 'en')).roleRequests.length, 1, 'no wait after a failed change');
+  assert.deepEqual(roleIds(m), ids(role(w, 'en')));
 });
 
 test('button: no welcome on a language pick when welcome.trigger is "join" or the welcome is disabled', async (t) => {
@@ -539,15 +661,20 @@ test('one language only: when somebody adds the other language by hand, the bot 
   assert.deepEqual(roleIds(enzo), ids(ru));
 });
 
-test('one language only: when it cannot be told which is new (uncached old member, both added at once) → the first in LANGS order stays', async (t) => {
+test('one language only: when it cannot be told which is new (uncached old member and nothing in the audit log, both added at once) → the first in LANGS order stays', async (t) => {
   const w = await world(t);
   const [ru, en] = [role(w, 'ru'), role(w, 'en')];
   assert.equal(LANGS[0], 'ru');
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
 
   const uncached = createMember(w.guild, { username: 'uncached', roles: [en] });
-  assert.deepEqual(w.client.calls.describe(await changeRolesByHand(w, uncached, [en, ru], { uncached: true })), [
-    'member.roles.remove uncached -🇬🇧 English',
-  ]);
+  const mark = w.client.calls.mark();
+  const pending = changeRolesByHand(w, uncached, [en, ru], { uncached: true });
+  await flushAsync();
+  assert.equal(w.client.calls.count('guild.fetchAuditLogs', mark), 1, 'the audit log has nothing yet…');
+  t.mock.timers.tick(AUDIT_RETRY_MS);
+  assert.deepEqual(w.client.calls.describe(await pending), ['member.roles.remove uncached -🇬🇧 English']);
+  assert.equal(w.client.calls.count('guild.fetchAuditLogs', mark), 2, '…nor a moment later');
   assert.deepEqual(roleIds(uncached), ids(ru));
 
   const both = createMember(w.guild, { username: 'both-at-once' });
@@ -614,6 +741,193 @@ test('one language only, with gateway events: the bot\'s own changes come back a
   assert.equal(w.client.calls.count(/^member\./, mark), 2, 'one fix + one button press, nothing else');
 });
 
+test('one language only, right after a restart (old member not loaded yet): the audit log tells which language was just given → that one stays, not simply the first in LANGS order', async (t) => {
+  const w = await world(t);
+  const [ru, en] = [role(w, 'ru'), role(w, 'en')];
+  const admin = createMember(w.guild, { username: 'boss', roles: [role(w, 'admin')] });
+  const x = createMember(w.guild, { username: 'switcher', roles: [ru] });
+
+  rolesAddedInAuditLog(w, x, [en], { executor: admin }); // the admin gives 🇬🇧 English by hand
+  const mark = w.client.calls.mark();
+  const req = await changeRolesByHand(w, x, [ru, en], { uncached: true });
+  assert.deepEqual(w.client.calls.describe(req), ['member.roles.remove switcher -🇷🇺 Русский']);
+  assert.equal(req[0].reason, ONE_LANGUAGE);
+  assert.deepEqual(roleIds(x), ids(en), "the admin's change stands");
+  const looks = w.client.calls.find('guild.fetchAuditLogs', mark);
+  assert.equal(looks.length, 1, 'found at the first look: no second one');
+  assert.equal(looks[0].args[0].type, AuditLogEvent.MemberRoleUpdate);
+  assert.deepEqual(
+    w.client.calls.find('members.fetch', mark).map((e) => [e.targetId, e.args[0]?.force]),
+    [[x.id, true]],
+    'decided on the member as Discord has them now',
+  );
+  assert.ok(w.logs.has('[language] switcher had several language roles in "Plaque Rust"; kept en.', 'info'));
+});
+
+test('one language only, right after a restart: an audit-log entry Discord writes a moment after the update is found by the second look', async (t) => {
+  const w = await world(t);
+  const [ru, en] = [role(w, 'ru'), role(w, 'en')];
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const x = createMember(w.guild, { username: 'late-entry', roles: [ru] });
+
+  const mark = w.client.calls.mark();
+  const pending = changeRolesByHand(w, x, [ru, en], { uncached: true });
+  await flushAsync();
+  assert.equal(w.client.calls.count('guild.fetchAuditLogs', mark), 1);
+  assert.deepEqual(w.client.calls.ofKind('member', mark), [], 'nothing removed while waiting');
+  rolesAddedInAuditLog(w, x, [en]);
+  t.mock.timers.tick(AUDIT_RETRY_MS);
+  assert.deepEqual(w.client.calls.describe(await pending), ['member.roles.remove late-entry -🇷🇺 Русский']);
+  assert.equal(w.client.calls.count('guild.fetchAuditLogs', mark), 2);
+  assert.deepEqual(roleIds(x), ids(en));
+});
+
+test('one language only, audit log: only a recent "$add" of a language role for THIS member counts, the newest wins; too old, someone else\'s, both in one entry → the first in LANGS order', async (t) => {
+  const w = await world(t);
+  const [ru, en] = [role(w, 'ru'), role(w, 'en')];
+  const vip = addRole(w.guild, { name: 'VIP' });
+  const both = (username) => createMember(w.guild, { username, roles: [ru, en] });
+  // enforceOneLanguage without an old member = the start-up check of every member
+
+  const newest = both('newest');
+  rolesAddedInAuditLog(w, newest, [en], { ago: 3000 });
+  rolesAddedInAuditLog(w, newest, [vip], { ago: 1000 }); // a later change of another role does not hide it
+  assert.equal(await enforceOneLanguage(w.ctx, newest), 'en');
+  assert.deepEqual(roleIds(newest), ids(en));
+
+  const back = both('back');
+  rolesAddedInAuditLog(w, back, [en], { ago: 6000 });
+  rolesAddedInAuditLog(w, back, [ru], { ago: 2000 }); // given Russian again after English
+  assert.equal(await enforceOneLanguage(w.ctx, back), 'ru');
+
+  const old = both('old');
+  rolesAddedInAuditLog(w, old, [en], { ago: 11_000 });
+  assert.equal(await enforceOneLanguage(w.ctx, old), 'ru', 'older than 10 s: not about this change');
+
+  const someone = createMember(w.guild, { username: 'someone' });
+  const notMine = both('not-mine');
+  rolesAddedInAuditLog(w, someone, [en]);
+  assert.equal(await enforceOneLanguage(w.ctx, notMine), 'ru');
+
+  const atOnce = both('at-once');
+  rolesAddedInAuditLog(w, atOnce, [en, ru]);
+  assert.equal(await enforceOneLanguage(w.ctx, atOnce), 'ru');
+  assert.deepEqual(roleIds(atOnce), ids(ru));
+});
+
+test('one language only: the audit log cannot be read → a console warning and the first in LANGS order, never an exception', async (t) => {
+  const w = await world(t);
+  const [ru, en] = [role(w, 'ru'), role(w, 'en')];
+  w.client.calls.failOn('guild.fetchAuditLogs', { code: 50013 });
+  const x = createMember(w.guild, { username: 'no-audit', roles: [ru, en] });
+  assert.equal(await enforceOneLanguage(w.ctx, x), 'ru');
+  assert.deepEqual(roleIds(x), ids(ru));
+  assert.ok(w.logs.has('[language] Could not read the audit log of "Plaque Rust" (needs View Audit Log): Missing Permissions', 'warn'));
+});
+
+test('one language only: two member updates close together (a language given by hand, then a nickname change) never take away BOTH languages', async (t) => {
+  const w = await world(t);
+  const [ru, en] = [role(w, 'ru'), role(w, 'en')];
+  const x = createMember(w.guild, { username: 'racer', roles: [ru] });
+  const first = setMemberRoles(x, [ru, en]); // an admin gives 🇬🇧 English by hand…
+  const second = setMemberNickname(x, 'Racer'); // …and right after edits the nickname
+  w.client.calls.on('member.roles.remove', () => flushAsync(3)); // a removal takes a moment to reach Discord
+
+  const mark = w.client.calls.mark();
+  await Promise.all([
+    w.client.emitAsync(Events.GuildMemberUpdate, first.oldMember, first.newMember),
+    w.client.emitAsync(Events.GuildMemberUpdate, second.oldMember, second.newMember),
+  ]);
+  assert.deepEqual(w.client.calls.describe(w.client.calls.ofKind('member', mark)), ['member.roles.remove racer -🇷🇺 Русский']);
+  assert.deepEqual(roleIds(x), ids(en));
+  assert.equal(w.client.calls.find('members.fetch', mark).length, 2, 'each check asked Discord first; the second found one language');
+});
+
+test('one language only: an update that arrives while discord.js still caches the member as before the bot\'s own fix → checked on the member Discord has, nothing removed', async (t) => {
+  const w = await world(t);
+  const [ru, en] = [role(w, 'ru'), role(w, 'en')];
+  const x = createMember(w.guild, { username: 'cached', roles: [ru] });
+  const byHand = setMemberRoles(x, [ru, en]); // an admin gives English by hand
+  const stale = staleCopy(x); // what the cache shows until the update caused by the bot's fix arrives
+  let mark = w.client.calls.mark();
+  await w.client.emitAsync(Events.GuildMemberUpdate, byHand.oldMember, byHand.newMember);
+  assert.deepEqual(w.client.calls.describe(w.client.calls.ofKind('member', mark)), ['member.roles.remove cached -🇷🇺 Русский']);
+  assert.deepEqual(roleIds(x), ids(en));
+  assert.deepEqual(roleIds(stale), ids(ru, en));
+
+  mark = w.client.calls.mark();
+  await w.client.emitAsync(Events.GuildMemberUpdate, staleCopy(stale), stale); // e.g. a nickname change, seen with the old roles
+  assert.deepEqual(w.client.calls.ofKind('member', mark), [], 'English is not taken away');
+  assert.deepEqual(roleIds(x), ids(en));
+  assert.deepEqual(
+    w.client.calls.find('members.fetch', mark).map((e) => [e.targetId, e.args[0]?.force, e.args[0]?.cache]),
+    [[x.id, true, false]],
+    'asked Discord (without touching the cache: the gateway keeps it, so the other listeners see every change)',
+  );
+});
+
+test('one language only: a language button pressed while a check of the same member is running waits for it, and the click (the last word) stands', async (t) => {
+  const w = await world(t);
+  await syncPanel(w);
+  const [ru, en] = [role(w, 'ru'), role(w, 'en')];
+  const x = createMember(w.guild, { username: 'chooser', roles: [ru] });
+  const byHand = setMemberRoles(x, [ru, en]); // an admin gives English…
+  const gate = makeGate();
+  w.client.calls.on('member.roles.remove', () => gate.wait, { times: 1 }); // …the bot's fix is slow to reach Discord…
+
+  const mark = w.client.calls.mark();
+  const checking = w.client.emitAsync(Events.GuildMemberUpdate, byHand.oldMember, byHand.newMember);
+  await flushAsync();
+  const pressing = press(w, x, 'ru'); // …and meanwhile the member, seeing both, presses 🇷🇺
+  await flushAsync();
+  assert.equal(w.client.calls.count('member.edit', mark), 0, 'the click waits for the check');
+  gate.open();
+  const [, r] = await Promise.all([checking, pressing]);
+  assert.deepEqual(w.client.calls.describe(w.client.calls.ofKind('member', mark)), [
+    'member.roles.remove chooser -🇷🇺 Русский',
+    'member.edit chooser {roles}',
+  ]);
+  assert.deepEqual(roleIds(x), ids(ru), 'one language: the one clicked last');
+  assert.equal(r.text, done(w, 'ru'));
+});
+
+test('one language only: the start-up check and an update of a member not loaded yet, at the same time → one fix, and the language the admin just gave stays', async (t) => {
+  const w = await world(t);
+  const [ru, en] = [role(w, 'ru'), role(w, 'en')];
+  const admin = createMember(w.guild, { username: 'boss', roles: [role(w, 'admin')] });
+  const x = createMember(w.guild, { username: 'restarting', roles: [ru] });
+  const byHand = setMemberRoles(x, [ru, en]);
+  rolesAddedInAuditLog(w, x, [en], { executor: admin });
+  w.client.calls.on('member.roles.remove', () => flushAsync(2));
+
+  const mark = w.client.calls.mark();
+  language.onReady(w.ctx, w.guild); // the start-up check, in the background
+  await w.client.emitAsync(Events.GuildMemberUpdate, partialMember(byHand.oldMember), byHand.newMember);
+  await flushAsync(40);
+  assert.equal(bulkMemberLoads(w, mark), 1);
+  assert.deepEqual(w.client.calls.describe(w.client.calls.ofKind('member', mark)), ['member.roles.remove restarting -🇷🇺 Русский']);
+  assert.deepEqual(roleIds(x), ids(en));
+});
+
+test('startup check: a member an admin gave the other language seconds ago keeps that one (audit log); others keep the first in LANGS order', async (t) => {
+  const w = await world(t);
+  const [ru, en] = [role(w, 'ru'), role(w, 'en')];
+  const recent = createMember(w.guild, { username: 'recent', roles: [ru, en] });
+  const longAgo = createMember(w.guild, { username: 'long-ago', roles: [ru, en] });
+  rolesAddedInAuditLog(w, recent, [en]);
+
+  const mark = w.client.calls.mark();
+  language.onReady(w.ctx, w.guild);
+  await flushAsync(40);
+  assert.deepEqual(w.client.calls.describe(w.client.calls.ofKind('member', mark)), [
+    'member.roles.remove recent -🇷🇺 Русский',
+    'member.roles.remove long-ago -🇬🇧 English',
+  ]);
+  assert.deepEqual(roleIds(recent), ids(en));
+  assert.deepEqual(roleIds(longAgo), ids(ru));
+  assert.ok(w.logs.has('"Plaque Rust": 2 member(s) had several language roles; kept one each.', 'info'));
+});
+
 test('startup check: onReady loads every member once and leaves each non-admin with one language (the first in LANGS order); a later sync does not check again', async (t) => {
   const w = await world(t);
   const [ru, en] = [role(w, 'ru'), role(w, 'en')];
@@ -625,7 +939,12 @@ test('startup check: onReady loads every member once and leaves each non-admin w
   const mark = w.client.calls.mark();
   language.onReady(w.ctx, w.guild); // runs in the background: big member lists must not hold up the other modules
   await flushAsync();
-  assert.equal(w.client.calls.count('members.fetch', mark), 1);
+  assert.equal(bulkMemberLoads(w, mark), 1);
+  assert.deepEqual(
+    w.client.calls.find('members.fetch', mark).filter((e) => e.targetId).map((e) => e.targetId),
+    [both.id],
+    'only the member to fix is asked for again (one request), right before the fix',
+  );
   assert.deepEqual(w.client.calls.describe(w.client.calls.ofKind('member', mark)), ['member.roles.remove both -🇬🇧 English']);
   assert.deepEqual(roleIds(both), ids(ru));
   assert.deepEqual(roleIds(single), ids(en));
@@ -634,7 +953,7 @@ test('startup check: onReady loads every member once and leaves each non-admin w
   assert.ok(w.logs.has('"Plaque Rust": 1 member(s) had several language roles; kept one each.', 'info'));
 
   await syncPanel(w);
-  assert.equal(w.client.calls.count('members.fetch', mark), 1, 'checked once per start');
+  assert.equal(bulkMemberLoads(w, mark), 1, 'checked once per start');
 });
 
 test('startup check: not before /setup; when the bot cannot manage the roles → a warning and no member list; a failed check is retried on the next sync', async (t) => {
@@ -739,12 +1058,22 @@ test('welcome: assets.welcomeThumbnail null → no thumbnail, the welcome image 
 
 test('welcome trigger "join": a new member is welcomed in both welcome channels at once (bots are not); one failing channel does not stop the other', async (t) => {
   const w = await world(t, { config: { welcome: { trigger: 'join' } } });
+  assert.equal(w.ctx.config.welcome.pingUser, true, 'shipped config: ping on');
   const m = createMember(w.guild, { username: 'joiner' });
   await w.client.emitAsync(Events.GuildMemberAdd, m);
   assert.equal(welcomes(w, 'ru').length, 1);
   assert.equal(welcomes(w, 'en').length, 1);
   assert.deepEqual(w.g.welcomed[m.id], ['ru', 'en']);
-  assert.equal(welcomes(w, 'en')[0].content, `<@${m.id}>`);
+  // The newcomer cannot see the welcome channels before picking a language, and a mention in a channel
+  // the member cannot view never notifies: no ping above the embed (the embed still names them).
+  assert.ok(!visibleKeys(w, m).some((k) => k.endsWith('.welcome')), 'precondition: the newcomer cannot see them');
+  for (const lang of LANGS) {
+    const [msg] = welcomes(w, lang);
+    assert.equal(msg.content, '', `${lang}: no ping`);
+    assert.deepEqual(msg.allowedMentions, { parse: [] });
+    assert.deepEqual(msg.pings, NO_PINGS);
+    assert.ok(msg.embeds[0].description.includes(`<@${m.id}>`), `${lang}: the greeting names the member`);
+  }
 
   await w.client.emitAsync(Events.GuildMemberAdd, createMember(w.guild, { username: 'SomeBot', bot: true }));
   assert.equal(welcomes(w, 'ru').length + welcomes(w, 'en').length, 2, 'bots are not welcomed');

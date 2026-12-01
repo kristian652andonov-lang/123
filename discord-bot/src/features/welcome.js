@@ -7,8 +7,16 @@
  *
  * When (config.welcome.trigger):
  *   'language' → when the member picks a language, in that language's welcome channel
- *                (language.js calls postWelcome)
- *   'join'     → as soon as the member joins, in every language's welcome channel
+ *                (language.js calls postWelcome). Recommended: the member sees the greeting
+ *                right away, and the optional ping (welcome.pingUser) reaches them.
+ *   'join'     → as soon as the member joins, in every language's welcome channel. The trade-off:
+ *                a newcomer sees only the language gate until they pick a language, so they
+ *                cannot see these greetings yet (they find the one in their language's channel
+ *                later), and members of both languages see a welcome for someone who has not
+ *                chosen yet. A mention in a channel the member cannot view never notifies them,
+ *                so in this mode the welcome carries no ping, whatever welcome.pingUser says.
+ *                (Posting where newcomers can see it is not an option: they must see only the
+ *                language channel.)
  * A member is welcomed at most once per language (store: g.welcomed[userId] = ['ru', 'en']), so
  * switching languages back and forth or leaving and re-joining does not spam the channel.
  */
@@ -34,10 +42,14 @@ const S = {
   },
 };
 
-/** Message payload (core/messages.js format) of the welcome for `member` in `lang`. */
-function welcomePayload(ctx, member, lang) {
+/**
+ * Message payload (core/messages.js format) of the welcome for `member` in `lang`.
+ * `ping`: false → no mention above the embed, even with welcome.pingUser.
+ */
+function welcomePayload(ctx, member, lang, { ping = true } = {}) {
   const { guild } = member;
   const cfg = ctx.config.welcome ?? {};
+  const pingUser = Boolean(cfg.pingUser) && ping;
 
   let template = readTemplate('welcome', lang);
   if (!template?.trim()) {
@@ -82,10 +94,10 @@ function welcomePayload(ctx, member, lang) {
 
   // Mentions inside an embed never notify, so the optional ping goes in the message content.
   return {
-    content: cfg.pingUser ? `<@${member.id}>` : undefined,
+    content: pingUser ? `<@${member.id}>` : undefined,
     embeds: [embed],
     files,
-    allowedMentions: cfg.pingUser ? { users: [member.id] } : { parse: [] },
+    allowedMentions: pingUser ? { users: [member.id] } : { parse: [] },
   };
 }
 
@@ -95,10 +107,12 @@ function welcomePayload(ctx, member, lang) {
  * @param {object} ctx
  * @param {import('discord.js').GuildMember} member
  * @param {'ru'|'en'} lang
+ * @param {{ ping?: boolean }} [opts] ping: false → never mention the member above the embed (used
+ *   on join: the newcomer cannot see the welcome channels yet, so a ping could not notify them)
  * @returns {Promise<import('discord.js').Message|null>} the message, or null when skipped
  *   (no welcome channel, e.g. before /setup, or this member was already welcomed in `lang`)
  */
-export async function postWelcome(ctx, member, lang) {
+export async function postWelcome(ctx, member, lang, { ping = true } = {}) {
   const { guild } = member;
   const channel = ctx.channel(guild, `${lang}.welcome`);
   if (!channel?.isTextBased()) return null;
@@ -107,7 +121,7 @@ export async function postWelcome(ctx, member, lang) {
   const done = g.welcomed[member.id] ?? [];
   if (done.includes(lang)) return null;
 
-  const payload = welcomePayload(ctx, member, lang);
+  const payload = welcomePayload(ctx, member, lang, { ping });
   // Recorded before sending, so a second trigger arriving while this message is on its way
   // (e.g. a quick double click) finds the record and does not post a duplicate.
   g.welcomed[member.id] = [...done, lang];
@@ -140,14 +154,15 @@ export default {
       }
     });
 
-    // trigger 'join': welcome new members in every language's welcome channel right away.
+    // trigger 'join': welcome new members in every language's welcome channel right away — without
+    // a ping: until they pick a language they cannot see those channels, so it would not notify them.
     ctx.client.on(Events.GuildMemberAdd, async (member) => {
       try {
         const cfg = ctx.config.welcome;
         if (!ctx.isManagedGuild(member.guild) || !cfg?.enabled || cfg.trigger !== 'join' || member.user.bot) return;
         for (const lang of LANGS) {
           try {
-            await postWelcome(ctx, member, lang);
+            await postWelcome(ctx, member, lang, { ping: false });
           } catch (err) {
             ctx.log.error(`[welcome] Could not welcome ${member.user.tag} in ${lang}.welcome:`, err);
           }

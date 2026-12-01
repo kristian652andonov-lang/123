@@ -26,8 +26,9 @@ What `/setup` builds, modelled on your reference server:
 
 ## Features
 
-- **Language gate**: 🇷🇺/🇬🇧 buttons. Members can only ever hold one language role, and
-  can switch at any time. Admins and the owner see both languages.
+- **Language gate**: 🇷🇺/🇬🇧 buttons. Members can only ever hold one language role. They
+  can switch with the other button: the first pick is immediate, and after that at most once
+  every 30 seconds. Admins and the owner see both languages.
 - **Info posts**: the bot posts and updates the info channel of each language: social
   links, how to connect to your game servers, your Discord invite card, and your banner.
   Rules and the other info channels work the same way, written as simple text files.
