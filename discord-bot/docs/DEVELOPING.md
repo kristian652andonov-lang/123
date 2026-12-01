@@ -126,8 +126,9 @@ Event listeners registered in `init` must themselves check `message.guild` / `me
 `tempVoice {channelId→{ownerId, createdAt}}`, `welcomed {userId→['ru','en']}`,
 `meta {iconHash, channelNames{channelId→{wanted, actual}}, locks{channelId→{everyone, moderator, moderatorWrites, roles, members}}}`.
 Global: `ctx.store.data.meta` (`avatarHash`, `homeGuildId`). Always `ctx.store.save()` after mutating.
-The file is written compactly (temp file + fsync + rename, with retries), a `db.json.bak` is refreshed every
-~10 min, and a damaged `db.json` is recovered from `db.json.tmp` or `db.json.bak` on start.
+The file is written compactly (temp file + fsync + rename, with retries; if the rename keeps being refused, a direct
+write), every save stamps `savedAt`, a `db.json.bak` is refreshed every ~10 min, and on start a valid `db.json.tmp`
+newer than `db.json` wins while a damaged `db.json` is recovered from `db.json.tmp` or `db.json.bak`.
 
 ## Core helpers
 
@@ -146,7 +147,8 @@ The file is written compactly (temp file + fsync + rename, with retries), a `db.
 - `core/messages.js`: `syncMessages(ctx, guild, recordKey, channel, payloads, {force})` keeps persistent
   messages in sync (unchanged → no-op, changed → edit, missing → repost; each reposted part is recorded as
   soon as it is sent, so a failed repost leaves no orphans). `src/bot.js` also reposts automatically: when a
-  message that belongs to a record is deleted, `syncAll` runs 5 s later (debounced per guild). Payload format:
+  message that belongs to a record is deleted, `syncAll` runs 5 s later (debounced per guild). Deletions syncMessages
+  makes itself are remembered for 2 min (`deletedBySync(id)`) and never trigger that, so a failing repost cannot loop. Payload format:
   `{ content?, embeds?, components?, files?: [{ path, name }], allowedMentions? }` — reference attached
   images in embeds as `attachment://<name>`. Also `toDiscordPayload`, `sendTemporary(channel, payload, ms)`,
   `safeDM(user, payload)`.
