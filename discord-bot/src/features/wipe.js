@@ -45,6 +45,8 @@ const S = {
     cancel: 'Cancel',
     posting: '⏳ Posting the wipe announcement…',
     done: '✅ Wipe announcement posted:\n{results}',
+    partial: '⚠️ The wipe announcement was posted only in some channels:\n{results}',
+    nothingPosted: '❌ The wipe announcement was NOT posted:\n{results}',
     cancelled: '✖ Cancelled — nothing was posted.',
     expired: '⌛ This preview has expired. Run `/wipe` again.',
     notYours: '❌ Only the admin who ran `/wipe` can use these buttons.',
@@ -69,6 +71,8 @@ const S = {
     cancel: 'Отмена',
     posting: '⏳ Публикую объявление о вайпе…',
     done: '✅ Объявление о вайпе опубликовано:\n{results}',
+    partial: '⚠️ Объявление о вайпе опубликовано только в части каналов:\n{results}',
+    nothingPosted: '❌ Объявление о вайпе НЕ опубликовано:\n{results}',
     cancelled: '✖ Отменено — ничего не опубликовано.',
     expired: '⌛ Время предпросмотра истекло. Выполните `/wipe` ещё раз.',
     notYours: '❌ Эти кнопки может нажать только администратор, который выполнил `/wipe`.',
@@ -251,9 +255,14 @@ async function onButton(ctx, interaction) {
 
   await interaction.update({ content: tr(S, lang, 'posting'), ...cleared });
   const { guild } = interaction;
+  const targets = wipeChannels(ctx, guild);
+  if (!targets.length) {
+    // The wipe channels were deleted while the preview was open.
+    return interaction.editReply({ content: tr(S, lang, 'noChannels'), allowedMentions: { parse: [] } });
+  }
   const results = [];
   const posted = [];
-  for (const [chLang, channel] of wipeChannels(ctx, guild)) {
+  for (const [chLang, channel] of targets) {
     try {
       const message = await channel.send(toDiscordPayload(buildWipePayload(ctx, guild, chLang, data)));
       if (channel.type === ChannelType.GuildAnnouncement && message.crosspostable) {
@@ -266,7 +275,8 @@ async function onButton(ctx, interaction) {
       results.push(`• <#${channel.id}> — ❌ ${tr(S, lang, 'failed')}: ${truncate(err.message, 150)}`);
     }
   }
-  await interaction.editReply({ content: tr(S, lang, 'done', { results: results.join('\n') }), allowedMentions: { parse: [] } });
+  const outcome = !posted.length ? 'nothingPosted' : posted.length < targets.length ? 'partial' : 'done';
+  await interaction.editReply({ content: tr(S, lang, outcome, { results: results.join('\n') }), allowedMentions: { parse: [] } });
 
   if (posted.length) {
     const staffLang = ctx.config.staffLanguage ?? 'en';
