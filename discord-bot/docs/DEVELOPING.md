@@ -54,7 +54,7 @@ test/helpers/fake-discord.js   in-memory fake Discord (guild/channels/roles/memb
                                semantics, Discord's permission math, real DiscordAPIError codes) — used by most tests
 test/helpers/fake-rest.js      the REAL discord.js Client/Guild/interactions from raw payloads, only client.rest.request
                                replaced by an in-memory Discord — used by test/moderation.test.js
-test/helpers/*-addons.js, fake-discord-forwards.js, setup-world.js   extra builders for single test files
+test/helpers/*-addons.js, fake-discord-forwards.js, fake-discord-uploads.js, setup-world.js   extra builders for single test files
 ```
 
 ## Feature module contract
@@ -346,13 +346,20 @@ each other at event time). Language `config.staffLanguage`.
 (subject, description) → private channel in category `tickets` (`ticket-0001-name`, overwrites: @everyone deny view,
 user + Moderator allow, bot allow) → intro embed + Close/Claim buttons, pings (allowedMentions!). Max open per user.
 Close: the button gives a private confirmation (`ticket:confirmclose:<channelId>`); `/ticket close` closes at once for
-staff, the author gets the same confirmation first. On close the bot takes the last `tickets.transcriptLimit`
-messages and downloads the files posted in the ticket (up to 8 MB each, at most 50 files / 50 MB per ticket, within
-a 2-minute budget) and posts them to `staff.ticketlog` with the summary embed and the transcript .txt (≤ 10 files and
-8 MB per message; a transcript over 8 MB is split into `ticket-0001-partN.txt`). The transcript names saved files and
-marks the others "not saved (too large / too many files / download failed)". A copy of the transcript is written to
-`<data>/transcripts/ticket-0001_<UTC date>.txt` (never overwritten). The channel is deleted ~5 s later ONLY if the
-ticket-log post worked; otherwise (transcriptLimit > 0) the ticket stays open with a notice. Anti-spam: 5 min
+staff, the author gets the same confirmation first. On close the bot takes the last `tickets.transcriptLimit` messages and downloads the files posted in the ticket (up to
+8 MB each, at most 50 files / 50 MB per ticket, within a 2-minute budget; nothing is downloaded when there is no
+`staff.ticketlog` channel). The transcript names saved files and marks the others "not saved (too large / too many
+files / download failed / no ticket-log channel)". A copy of the transcript is written to
+`<data>/transcripts/ticket-0001_<UTC date>.txt` (never overwritten; a retry with an identical transcript reuses it).
+Then ONE message decides: the summary embed + the transcript .txt, no attachments (a transcript over 4 MB is split
+into `ticket-0001-partN.txt`; only part 1 goes here). If `staff.ticketlog` refuses it, nothing else is posted and
+(transcriptLimit > 0) the ticket stays open with a notice. Once it is in, the ticket is closed (notice, channel deleted
+~5 s later, DM), and the remaining transcript parts and the files follow best effort as "📎 Ticket #0001: files, part N
+of M" (≤ 10 files and ≤ 4 MB per message; a bigger file alone); files of a message that fails are named in one note in
+`staff.ticketlog` and in a console warning. Every ticket-log post of a close carries a per-ticket `nonce` with
+`enforceNonce`, so an upload retried after a REST timeout gets Discord's existing message back instead of a second
+summary. Without a `staff.ticketlog` channel the ticket is closed all the same, with the local copy as the record and
+one console warning, unless that copy could not be written either (then it stays open). Anti-spam: 5 min
 cooldown after opening a ticket (staff exempt); a ticket being closed still counts toward `maxOpenPerUser`; the
 Moderator role is pinged at most once per member every 10 min. `onReady`/`sync` do nothing while `guild.available`
 is false. The panel template gets the var `{maxFileSize}`. Test hook: named export `ticketIO`

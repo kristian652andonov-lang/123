@@ -9,11 +9,13 @@
  * buttons. Staff add or remove members with /ticket add|remove.
  *
  * Closing (the button + a confirmation; /ticket close: staff at once, the author after the same
- * confirmation) saves the conversation before the channel goes: a .txt transcript, plus the files
- * posted in the ticket up to SAVE_FILE_MAX_BYTES each (Discord deletes them with the channel, and
- * their links expire), to the ticket-log channel, and a copy of the transcript to
- * data/transcripts/. The channel is deleted a few seconds later — but only if the copy reached the
- * ticket log: otherwise the ticket stays open and its channel says why.
+ * confirmation) saves the conversation before the channel goes: a .txt transcript, copied to
+ * data/transcripts/ and posted to the ticket-log channel with a summary, then the files posted in
+ * the ticket up to SAVE_FILE_MAX_BYTES each (Discord deletes them with the channel, and their links
+ * expire). Only that first ticket-log message decides: if it cannot be posted, the ticket stays open
+ * and its channel says why. The files follow in smaller messages, best effort (a note names those
+ * that could not be uploaded). A server without a ticket-log channel keeps only the local copy. The
+ * channel is deleted a few seconds later.
  *
  * Against ticket spam: after opening a ticket a member waits OPEN_COOLDOWN_MS before the next one
  * (staff excepted), a ticket that is being closed still counts toward tickets.maxOpenPerUser until
@@ -85,9 +87,15 @@ const SAVE_FILE_MAX_BYTES = 8 * 1024 * 1024;
 /** At most this many files and bytes are kept per ticket (they are held in memory until posted). */
 const SAVE_MAX_FILES = 50;
 const SAVE_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
-/** One ticket-log message carries at most 10 files (Discord's limit) and this many bytes. */
+/**
+ * One ticket-log message carries at most 10 files (Discord's limit) and this many bytes, so that it
+ * is uploaded within discord.js's REST timeout even over a slow home connection; a single bigger file
+ * (up to SAVE_FILE_MAX_BYTES) goes alone. A longer transcript is split into parts of this size.
+ */
 const UPLOAD_MAX_FILES = 10;
-const UPLOAD_MAX_BYTES = 8 * 1024 * 1024;
+const UPLOAD_BATCH_BYTES = 4 * 1024 * 1024;
+/** Characters in one message (Discord's limit). */
+const MESSAGE_MAX = 2000;
 /** Time allowed to download one file, and all files of a ticket together. */
 const DOWNLOAD_TIMEOUT_MS = 30_000;
 const DOWNLOAD_BUDGET_MS = 2 * 60 * 1000;
@@ -198,6 +206,9 @@ const S = {
       '⚠️ New tickets cannot be opened: the tickets category already has 50 channels, the most Discord allows. ' +
       'Please close some old tickets.',
     logFiles: '📎 Ticket #{number}: files, part {part} of {parts}',
+    // {files}: `05-clip.mp4`, `06-clip.mp4` … followed by logFilesMore when the list is cut to fit one message.
+    logFilesFailed: '⚠️ Ticket #{number}: these files could not be uploaded to the ticket log: {files}',
+    logFilesMore: ' … and {count} more',
     fieldMember: 'Member',
     fieldChannel: 'Channel',
     fieldClosedBy: 'Closed by',
@@ -220,6 +231,7 @@ const S = {
     tTooLarge: '{name} (not saved: too large, {size})',
     tTooMany: '{name} (not saved: too many files in this ticket)',
     tFailed: '{name} (not saved: download failed)',
+    tNoLog: '{name} (not saved: no ticket-log channel)',
     megabytes: '{n} MB',
     // Audit log (config.staffLanguage)
     reasonOpen: 'Ticket #{number} opened by {tag}',
@@ -297,6 +309,8 @@ const S = {
       '⚠️ Новые тикеты не открываются: в категории тикетов уже 50 каналов — это максимум Discord. ' +
       'Пожалуйста, закройте старые тикеты.',
     logFiles: '📎 Тикет #{number}: файлы, часть {part} из {parts}',
+    logFilesFailed: '⚠️ Тикет #{number}: эти файлы не удалось загрузить в лог тикетов: {files}',
+    logFilesMore: ' … и ещё {count}',
     fieldMember: 'Участник',
     fieldChannel: 'Канал',
     fieldClosedBy: 'Кто закрыл',
@@ -317,6 +331,7 @@ const S = {
     tTooLarge: '{name} (не сохранён: слишком большой, {size})',
     tTooMany: '{name} (не сохранён: в тикете слишком много файлов)',
     tFailed: '{name} (не сохранён: не удалось скачать)',
+    tNoLog: '{name} (не сохранён: нет канала лога тикетов)',
     megabytes: '{n} МБ',
     reasonOpen: 'Тикет #{number} от {tag}',
     reasonClose: 'Тикет #{number} закрыт (по запросу {tag})',
@@ -337,6 +352,11 @@ const fullNoticeAt = new Map();
 const lastOpened = new Map();
 /** 'guildId:userId' → when the Moderator role was last pinged for one of the member's tickets. */
 const lastStaffPing = new Map();
+/**
+ * Ticket channel id → the copy of its transcript in data/transcripts/ written by an attempt to close it
+ * that failed: a retry with the same text reuses that file instead of writing a second one.
+ */
+const transcriptCopies = new Map();
 
 /**
  * File access of closed tickets, replaceable in tests (e.g. with `t.mock.method(ticketIO, 'download', …)`):
@@ -868,11 +888,12 @@ function savedFileName(index, original) {
  * Download the files posted in the ticket so they can be re-posted to the ticket log: Discord
  * deletes them with the channel (and their links expire anyway). Files over SAVE_FILE_MAX_BYTES,
  * those past SAVE_MAX_FILES / SAVE_MAX_TOTAL_BYTES / DOWNLOAD_BUDGET_MS and failed downloads are
- * only named in the transcript. Never throws.
+ * only named in the transcript. With `keep` false (there is no ticket-log channel to post them to)
+ * nothing is downloaded and every file is named "not saved". Never throws.
  * @returns {Promise<{ notes: Map<string, string>, files: { name: string, data: Buffer }[], notSaved: number }>}
  *   notes: attachment id → how the transcript names it (in `lang`)
  */
-async function saveAttachments(ctx, messages, { lang, number }) {
+async function saveAttachments(ctx, messages, { lang, number, keep = true }) {
   const notes = new Map();
   const files = [];
   let total = 0;
@@ -887,7 +908,8 @@ async function saveAttachments(ctx, messages, { lang, number }) {
       let size = formatSize(Number(attachment.size) || 0, lang);
       let problem = 'tFailed';
       const bytes = Number(attachment.size) || 0;
-      if (bytes > SAVE_FILE_MAX_BYTES) problem = 'tTooLarge';
+      if (!keep) problem = 'tNoLog';
+      else if (bytes > SAVE_FILE_MAX_BYTES) problem = 'tTooLarge';
       else if (files.length >= SAVE_MAX_FILES || total + bytes > SAVE_MAX_TOTAL_BYTES) problem = 'tTooMany';
       else if (Date.now() < deadline) {
         try {
@@ -951,16 +973,19 @@ function transcriptText(ctx, guild, record, { owner, closer, lines, more }) {
   ].join('\n');
 }
 
-/** The transcript as .txt files: 'ticket-0001.txt', or 'ticket-0001-part1.txt', '-part2.txt' … if it is over one upload. */
+/**
+ * The transcript as .txt files: 'ticket-0001.txt', or 'ticket-0001-part1.txt', '-part2.txt' … of at
+ * most UPLOAD_BATCH_BYTES each when it is longer (the first one goes with the summary).
+ */
 function transcriptFiles(text, number) {
   const whole = Buffer.from(text, 'utf8');
-  if (whole.length <= UPLOAD_MAX_BYTES) return [{ name: `ticket-${number}.txt`, data: whole }];
+  if (whole.length <= UPLOAD_BATCH_BYTES) return [{ name: `ticket-${number}.txt`, data: whole }];
   const parts = [];
   let lines = [];
   let bytes = 0;
   for (const line of text.split('\n')) {
     const size = Buffer.byteLength(line, 'utf8') + 1;
-    if (lines.length && bytes + size > UPLOAD_MAX_BYTES) {
+    if (lines.length && bytes + size > UPLOAD_BATCH_BYTES) {
       parts.push(lines.join('\n'));
       lines = [];
       bytes = 0;
@@ -998,13 +1023,29 @@ async function saveTranscriptCopy(ctx, number, text) {
   }
 }
 
-/** Files grouped into ticket-log messages: at most UPLOAD_MAX_FILES and UPLOAD_MAX_BYTES each, in order. */
+/**
+ * saveTranscriptCopy(), unless an earlier attempt to close the same ticket (since the bot started)
+ * wrote a copy with exactly this text: that file is the copy then, and no second one is written.
+ * @returns {Promise<string|null>} the copy (null: none could be written)
+ */
+async function keepTranscriptCopy(ctx, channelId, number, text) {
+  const earlier = transcriptCopies.get(channelId);
+  if (earlier && (await fs.readFile(earlier, 'utf8').catch(() => null)) === text) return earlier;
+  const file = await saveTranscriptCopy(ctx, number, text);
+  if (file) transcriptCopies.set(channelId, file);
+  return file;
+}
+
+/**
+ * Files grouped into ticket-log messages, in order: at most UPLOAD_MAX_FILES and UPLOAD_BATCH_BYTES
+ * each; a file bigger than UPLOAD_BATCH_BYTES goes alone.
+ */
 function packUploads(files) {
   const batches = [];
   let current = [];
   let bytes = 0;
   for (const file of files) {
-    if (current.length && (current.length >= UPLOAD_MAX_FILES || bytes + file.data.length > UPLOAD_MAX_BYTES)) {
+    if (current.length && (current.length >= UPLOAD_MAX_FILES || bytes + file.data.length > UPLOAD_BATCH_BYTES)) {
       batches.push(current);
       current = [];
       bytes = 0;
@@ -1016,21 +1057,68 @@ function packUploads(files) {
   return batches;
 }
 
+/** The ticket-log channel, or null if the server has none (not in the layout, or deleted). */
+function ticketLogChannel(ctx, guild) {
+  const channel = ctx.channel(guild, 'staff.ticketlog');
+  return channel?.isTextBased() ? channel : null;
+}
+
+const toAttachment = (file) => new AttachmentBuilder(file.data, { name: file.name });
+
 /**
- * Post the summary embed and the files to the ticket log: the first message carries the embed,
- * the next ones "📎 Ticket #0001: files, part 2 of 3".
- * @returns {Promise<boolean>} false if a message could not be posted (or there is no ticket-log channel)
+ * Nonce of a ticket-log message posted when the ticket in `channelId` is closed (`part`: 1 = the
+ * summary, 2… = the files, 'n' = the note), the same in every attempt to close that ticket. Sent with
+ * enforceNonce: Discord then answers with the message it already has instead of posting it again.
+ * An upload that outlives the REST timeout may have arrived all the same — and discord.js sends it
+ * again, and so may the staff by closing the ticket again — so this keeps the summary from appearing
+ * twice. At most 25 characters (Discord's limit).
  */
-async function postToTicketLog(ctx, guild, number, embed, files) {
+function logNonce(channelId, part) {
+  const id = /^\d+$/.test(channelId) ? BigInt(channelId).toString(36) : String(channelId).slice(-16);
+  return `t${id}.${part}`;
+}
+
+/** The note naming the files that could not be uploaded: as many as fit in one message, then "… and 3 more". */
+function failedUploadsNote(lang, number, names) {
+  const note = (shown) =>
+    tr(S, lang, 'logFilesFailed', { number, files: names.slice(0, shown).map((name) => `\`${name}\``).join(', ') }) +
+    (shown < names.length ? tr(S, lang, 'logFilesMore', { count: names.length - shown }) : '');
+  let shown = names.length;
+  while (shown > 1 && note(shown).length > MESSAGE_MAX) shown--;
+  return note(shown);
+}
+
+/**
+ * After the summary: the files that did not go with it (transcript parts after the first, then the
+ * saved attachments) as "📎 Ticket #0001: files, part 2 of 3" messages (packUploads). Best effort —
+ * the ticket is closed already: a message that fails does not stop the others, and afterwards the
+ * files that could not be uploaded are named in one note in the ticket log and in the console.
+ * @param {string} channelId the ticket's channel (for the nonces)
+ */
+async function postFiles(ctx, guild, channelId, number, files) {
+  const lang = staffLang(ctx);
   const batches = packUploads(files);
-  if (!batches.length) batches.push([]);
+  const failed = [];
   for (const [i, batch] of batches.entries()) {
-    const payload = { files: batch.map((f) => new AttachmentBuilder(f.data, { name: f.name })) };
-    if (i === 0) payload.embeds = [embed];
-    else payload.content = tr(S, staffLang(ctx), 'logFiles', { number, part: i + 1, parts: batches.length });
-    if (!(await sendLog(ctx, guild, 'ticketlog', payload))) return false;
+    const part = i + 2; // part 1: the summary with the transcript
+    const sent = await sendLog(ctx, guild, 'ticketlog', {
+      content: tr(S, lang, 'logFiles', { number, part, parts: batches.length + 1 }),
+      files: batch.map(toAttachment),
+      nonce: logNonce(channelId, part),
+      enforceNonce: true,
+    });
+    if (!sent) failed.push(...batch.map((f) => f.name));
   }
-  return true;
+  if (!failed.length) return;
+  ctx.log.warn(
+    `[tickets] Ticket #${number} in "${guild.name}": ${failed.length} of ${files.length} file(s) could not be ` +
+      `uploaded to the ticket log: ${failed.join(', ')}`,
+  );
+  await sendLog(ctx, guild, 'ticketlog', {
+    content: failedUploadsNote(lang, number, failed),
+    nonce: logNonce(channelId, 'n'),
+    enforceNonce: true,
+  });
 }
 
 /** Summary in the ticket log. `count` = messages in the transcript (null: no transcript). */
@@ -1088,11 +1176,16 @@ async function deleteTicketChannel(ctx, guild, channelId, reason) {
 }
 
 /**
- * Close a ticket: transcript + files + summary to the ticket log (and the transcript to
- * data/transcripts/), a notice in the channel, the channel deleted CLOSE_DELAY_MS later, and a DM
- * to the author if someone else closed it. The caller has marked the channel with beginClose().
- * When a transcript is due (tickets.transcriptLimit > 0) but cannot be posted to the ticket log,
- * nothing is deleted: the ticket stays open, its channel says why, and false is returned.
+ * Close a ticket. With a transcript (tickets.transcriptLimit > 0) the conversation is saved first: a
+ * copy in data/transcripts/, then ONE ticket-log message with the summary and the transcript (its
+ * first part when it is long), never the attachments, so that it is small enough for a slow
+ * connection. That message decides: if the ticket log refuses it, nothing else is posted or deleted
+ * (the ticket stays open, its channel says why, and false is returned), so a later attempt never
+ * finds a summary posted already. Once it is in, the ticket is closed — a notice in the channel, the
+ * channel deleted CLOSE_DELAY_MS later, a DM to the author if someone else closed it — and the files
+ * follow, best effort (postFiles). Without a ticket-log channel at all, the local copy is the record:
+ * the ticket is closed all the same, unless that copy could not be written either.
+ * The caller has marked the channel with beginClose().
  * @param {object} ctx
  * @param {import('discord.js').TextChannel} channel
  * @param {object} record g.tickets.open[channel.id]
@@ -1106,15 +1199,20 @@ async function closeTicket(ctx, channel, record, closer) {
   const owner = await ctx.client.users.fetch(record.userId).catch(() => null);
 
   const { transcriptLimit } = settings(ctx);
-  const uploads = [];
   const summary = { owner, closer, count: null, more: false, saved: 0, notSaved: 0 };
+  let transcript = [];
+  let files = [];
+  let copy = null;
   if (transcriptLimit > 0) {
     const history = await fetchHistory(channel, transcriptLimit);
-    const attachments = await saveAttachments(ctx, history.messages, { lang, number });
+    // The files are kept by re-posting them to the ticket log: without one, they are not downloaded.
+    const keep = Boolean(ticketLogChannel(ctx, guild));
+    const attachments = await saveAttachments(ctx, history.messages, { lang, number, keep });
     const lines = history.messages.map((m) => transcriptLine(m, lang, attachments.notes)).filter(Boolean);
     const text = transcriptText(ctx, guild, record, { owner, closer, lines, more: history.more });
-    await saveTranscriptCopy(ctx, number, text);
-    uploads.push(...transcriptFiles(text, number), ...attachments.files);
+    copy = await keepTranscriptCopy(ctx, channel.id, number, text);
+    transcript = transcriptFiles(text, number);
+    files = attachments.files;
     Object.assign(summary, {
       count: lines.length,
       more: history.more,
@@ -1122,21 +1220,41 @@ async function closeTicket(ctx, channel, record, closer) {
       notSaved: attachments.notSaved,
     });
   }
-  const logged = await postToTicketLog(ctx, guild, number, closedLogEmbed(ctx, record, summary), uploads);
-  if (!logged && transcriptLimit > 0) {
+
+  // The message that decides. (Checked and sent in one go: sendLog looks the channel up before it awaits.)
+  const hasLog = Boolean(ticketLogChannel(ctx, guild));
+  const logged = hasLog
+    ? await sendLog(ctx, guild, 'ticketlog', {
+        embeds: [closedLogEmbed(ctx, record, summary)],
+        files: transcript.slice(0, 1).map(toAttachment),
+        nonce: logNonce(channel.id, 1),
+        enforceNonce: true,
+      })
+    : null;
+  if (!logged && transcriptLimit > 0 && (hasLog || !copy)) {
     // The conversation would be lost for good: keep the ticket and say why.
     closing.delete(channel.id);
     ctx.log.warn(
-      `[tickets] Ticket #${number} in "${guild.name}" was NOT closed: its transcript could not be posted to the ticket log.`,
+      `[tickets] Ticket #${number} in "${guild.name}" was NOT closed: ` +
+        (hasLog
+          ? 'its transcript could not be posted to the ticket log.'
+          : 'there is no ticket-log channel (staff.ticketlog), and the copy of its transcript could not be saved either.'),
     );
     await channel
       .send({ content: tr(S, record.lang, 'notClosed'), allowedMentions: NO_MENTIONS })
       .catch((err) => ctx.log.warn(`[tickets] Could not post to ticket #${number}: ${err.message}`));
     return false;
   }
-  if (!logged) {
+  if (!logged && transcriptLimit > 0) {
+    ctx.log.warn(
+      `[tickets] Ticket #${number} in "${guild.name}" was closed without a ticket log (there is no staff.ticketlog ` +
+        `channel; /setup creates it when config/layout.js has one). Its transcript is only in ${copy}` +
+        (summary.saved + summary.notSaved > 0 ? '; the files posted in the ticket were not kept.' : '.'),
+    );
+  } else if (!logged) {
     ctx.log.warn(`[tickets] Ticket #${number} in "${guild.name}" was closed, but nothing could be posted to the ticket log.`);
   }
+  transcriptCopies.delete(channel.id);
 
   await channel
     .send({
@@ -1155,6 +1273,13 @@ async function closeTicket(ctx, channel, record, closer) {
       content: tr(S, record.lang, 'dmClosed', { number, server: guild.name }),
       allowedMentions: NO_MENTIONS,
     });
+  }
+
+  // The files are held in memory, so the channel may go meanwhile. Whatever happens to them, the ticket is closed.
+  if (logged) {
+    await postFiles(ctx, guild, channel.id, number, [...transcript.slice(1), ...files]).catch((err) =>
+      ctx.log.error(`[tickets] Posting the files of ticket #${number} failed:`, err),
+    );
   }
   return true;
 }
@@ -1402,6 +1527,7 @@ export default {
     ctx.client.on(Events.ChannelDelete, async (channel) => {
       try {
         if (channel.isDMBased() || !ctx.isManagedGuild(channel.guild)) return;
+        transcriptCopies.delete(channel.id);
         const g = ctx.store.guild(channel.guild.id);
         const record = g.tickets.open[channel.id];
         if (!record) return;

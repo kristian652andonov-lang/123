@@ -444,10 +444,12 @@ test('the owner journey from README.md on a fresh server: build, clean up, langu
     await click(w, mod, confirmId, { message: close.response, channel: ticket });
 
     const log = messagesIn(ch(w, 'staff.ticketlog'));
-    assert.deepEqual(embedTitles(log), ['🎫 Ticket #0001 opened', '🔒 Ticket #0001 closed'], 'in the staff language');
-    const closed = log[1];
-    assert.deepEqual([...closed.attachments.values()].map((a) => a.name), ['ticket-0001.txt', '01-error_screen.png'], 'the transcript and the screenshot');
-    assert.equal(closed.payload.files[1].attachment.toString(), `file at ${screenshot.url}`, 'the file itself, downloaded before the channel goes');
+    assert.deepEqual(embedTitles(log), ['🎫 Ticket #0001 opened', '🔒 Ticket #0001 closed', null], 'in the staff language');
+    const [, closed, files] = log;
+    assert.deepEqual([...closed.attachments.values()].map((a) => a.name), ['ticket-0001.txt'], 'the summary with the transcript');
+    assert.equal(files.content, '📎 Ticket #0001: files, part 2 of 2', 'then the screenshot, in a message of its own');
+    assert.deepEqual([...files.attachments.values()].map((a) => a.name), ['01-error_screen.png']);
+    assert.equal(files.payload.files[0].attachment.toString(), `file at ${screenshot.url}`, 'the file itself, downloaded before the channel goes');
     const transcript = closed.payload.files.find((f) => f.name === 'ticket-0001.txt').attachment.toString('utf8');
     assert.match(transcript, /^Ticket #0001 — Plaque Rust\nMember: vasya_ru \(\d+\)\nSubject: Не могу зайти на сервер\n/);
     assert.match(transcript, /\] vasya_ru: Привет! После загрузки сразу вылетает\. \[attachments: 01-error_screen\.png \(original name: error screen\.png\)\]\n/);
@@ -461,7 +463,7 @@ test('the owner journey from README.md on a fresh server: build, clean up, langu
     await later(w, 5000);
     assert.ok(!guild.channels.cache.has(ticket.id), 'deleted 5 s later');
     assert.deepEqual(w.g.tickets.open, {});
-    assert.equal(embedTitles(messagesIn(ch(w, 'staff.ticketlog'))).length, 2, 'the deletion is not logged as a ticket deleted by hand');
+    assert.equal(embedTitles(messagesIn(ch(w, 'staff.ticketlog'))).length, 3, 'the deletion is not logged as a ticket deleted by hand');
     const dm = ru.user.dms.at(-1);
     assert.match(dm.content, /^🔒 Твой тикет #0001 на сервере \*\*Plaque Rust\*\* закрыт\./, 'the author is told, in Russian');
 

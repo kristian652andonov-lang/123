@@ -54,9 +54,10 @@ What `/setup` builds, modelled on your reference server:
   activity. The admin-only chat and voice are never logged, because moderators can read the
   log.
 - **Tickets**: a button opens a short form, which creates a private channel with staff.
-  Closing it saves a transcript, plus the files posted in it (up to 8 MB each), to `#ticket-log`.
-  A copy of the transcript also goes to `data/transcripts/`. If saving fails, the ticket stays
-  open. A member can open a new ticket at most every 5 minutes.
+  Closing it saves a transcript to `#ticket-log` and to `data/transcripts/`, then posts the
+  files from the ticket (up to 8 MB each) to `#ticket-log` too. If the transcript can't be
+  posted there, the ticket stays open. Files that can't be uploaded are listed in a note in
+  `#ticket-log`. A member can open a new ticket at most every 5 minutes.
 - **Join-to-create voice**: joining "➕ Create a channel" gives you your own voice channel,
   which is deleted when it's empty.
 
