@@ -59,17 +59,32 @@ function welcomePayload(ctx, member, lang) {
     .setTimestamp();
   if (title) embed.setTitle(title);
   if (description) embed.setDescription(description);
-  if (cfg.showAvatar) embed.setThumbnail(member.displayAvatarURL({ size: 256 }));
+
+  const files = [];
+  // Top-right picture: the member's avatar (welcome.showAvatar), else config.assets.welcomeThumbnail
+  // (the Plaque Rust backpack mascot by default).
+  if (cfg.showAvatar) {
+    embed.setThumbnail(member.displayAvatarURL({ size: 256 }));
+  } else {
+    const thumb = assetFile(ctx.config.assets?.welcomeThumbnail, lang, 'welcome-thumb');
+    if (thumb) {
+      embed.setThumbnail(`attachment://${thumb.name}`);
+      files.push(thumb);
+    }
+  }
 
   // assets/welcome.<lang>.* wins over assets/welcome.*; a stable name for attachment://.
   const file = assetFile(ctx.config.assets?.welcome, lang, 'welcome');
-  if (file) embed.setImage(`attachment://${file.name}`);
+  if (file) {
+    embed.setImage(`attachment://${file.name}`);
+    files.push(file);
+  }
 
   // Mentions inside an embed never notify, so the optional ping goes in the message content.
   return {
     content: cfg.pingUser ? `<@${member.id}>` : undefined,
     embeds: [embed],
-    files: file ? [file] : [],
+    files,
     allowedMentions: cfg.pingUser ? { users: [member.id] } : { parse: [] },
   };
 }

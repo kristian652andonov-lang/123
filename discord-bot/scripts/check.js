@@ -23,6 +23,9 @@ try {
   settings = await loadSettings();
 } catch (err) {
   console.error(`  ✖ Could not load the settings files: ${err.message}`);
+  if (err instanceof SyntaxError || err?.name === 'SyntaxError') {
+    console.error('    To see the exact line, run:  node --check config/config.js   and   node --check config/layout.js');
+  }
   process.exit(1);
 }
 errors.push(...settings.errors);

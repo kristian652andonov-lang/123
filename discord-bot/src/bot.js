@@ -12,12 +12,14 @@ import { MODULES } from './features/index.js';
 const state = {
   config: null,
   layout: null,
+  /** Load + validate settings; returns the warnings (throws on errors, keeping the old settings). */
   async reload() {
     const s = await loadSettings();
     for (const w of s.warnings) log.warn(w);
     if (s.errors.length) throw new Error(`Invalid settings:\n  - ${s.errors.join('\n  - ')}`);
     state.config = s.config;
     state.layout = s.layout;
+    return s.warnings;
   },
 };
 
@@ -25,6 +27,12 @@ try {
   await state.reload();
 } catch (err) {
   log.error(err.message);
+  if (err instanceof SyntaxError || err?.name === 'SyntaxError') {
+    // Node does not say WHERE a syntax error in an ES module is; `node --check` does.
+    log.error('There is a typing mistake in a settings file. To see the exact line, run:');
+    log.error('  node --check config/config.js');
+    log.error('  node --check config/layout.js');
+  }
   log.error('Fix config/config.js or config/layout.js and start the bot again.');
   process.exit(1);
 }
@@ -54,7 +62,7 @@ const store = createStore(path.join(PATHS.data, 'db.json'));
 const ctx = createContext({ client, store, log, state });
 ctx.modules = MODULES;
 
-ctx.syncAll = async (guild) => {
+async function runSyncAll(guild) {
   const errors = [];
   for (const m of MODULES) {
     if (typeof m.sync !== 'function') continue;
@@ -66,6 +74,20 @@ ctx.syncAll = async (guild) => {
     }
   }
   return errors;
+}
+
+// Syncs of the same guild run one after another (startup, /setup and /refresh can overlap):
+// two overlapping syncs of the same message record could otherwise post it twice.
+const syncQueues = new Map();
+ctx.syncAll = (guild) => {
+  const previous = syncQueues.get(guild.id) ?? Promise.resolve();
+  const run = previous.then(() => runSyncAll(guild));
+  const tail = run.catch(() => {});
+  syncQueues.set(guild.id, tail);
+  tail.then(() => {
+    if (syncQueues.get(guild.id) === tail) syncQueues.delete(guild.id);
+  });
+  return run;
 };
 
 // ----------------------------------------------------------------------------- commands & handlers

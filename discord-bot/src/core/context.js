@@ -31,10 +31,11 @@ export function createContext({ client, store, log, state }) {
       if (!planCache) planCache = buildPlan(state.layout, state.config);
       return planCache;
     },
-    /** Re-read config + layout from disk. */
+    /** Re-read config + layout from disk. Resolves with the warnings; throws (keeping the old settings) on errors. */
     async reload() {
-      await state.reload();
+      const warnings = await state.reload();
       planCache = null;
+      return warnings ?? [];
     },
 
     /** If GUILD_ID is set in .env, the bot only works in that server. */

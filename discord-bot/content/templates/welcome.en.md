@@ -13,7 +13,7 @@
   A first line starting with "# " would become the bold title of the embed.
 -->
 Welcome ˚₊‧
-ʕ•ᴥ•ʔ ˚₊‧ Welcome {user} to **{server}**! 🏕️
+ʕ•ᴥ•ʔ ˚₊‧ Welcome {user} to {emoji:plaque} **{server}**! 🏕️
 ·ᵕ· 🍖 How are you? We hope you're doing well! ˚₊‧
 ‧₊˚ ︶꒷꒦︶︶꒷꒦︶︶꒷꒦︶ ˚₊‧
 Grab a rock, gather some wood and join the hunt 🏹
