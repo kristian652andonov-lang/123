@@ -147,14 +147,14 @@ the bot only works while it's running.
 | `/ban user [reason] [duration] [delete_messages]` | Ban Members | Ban. With a `duration` (e.g. `7d`) the ban is temporary |
 | `/unban user [reason]` | Ban Members | Unban (start typing a name to pick from the ban list) |
 | `/kick user [reason]` | Kick Members | Kick |
-| `/softban user [reason]` | Ban Members | Kick and delete their recent messages |
+| `/softban user [reason] [delete_messages]` | Ban Members | Kick and delete their recent messages (default: last 24 h) |
 | `/mute user [duration] [reason]` | Timeout Members | Discord timeout (`10m`, `1h`, `2d`, `1ч`, `3д`…, max 28 days) |
 | `/unmute user [reason]` | Timeout Members | Remove timeout |
 | `/warn user reason` | Timeout Members | Warning. Automatic mute, kick or ban at 3 / 5 / 7 warnings (configurable) |
 | `/warnings user` · `/delwarn case_id` · `/clearwarns user` | Timeout Members | View, remove or clear warnings |
-| `/purge amount [user] [contains]` | Manage Messages | Delete up to 100 recent messages |
-| `/slowmode seconds [channel]` | Manage Channels | Slowmode (0 = off) |
-| `/lock [channel] [reason]` · `/unlock …` | Manage Channels | Stop or allow members writing in a channel |
+| `/purge amount [user] [contains]` | Manage Messages | Delete up to 100 recent messages (pinned ones are kept) |
+| `/slowmode seconds [channel]` | Timeout Members | Slowmode (0 = off) |
+| `/lock [channel] [reason]` · `/unlock …` | Timeout Members | Stop or allow members writing in a channel (staff can still write) |
 | `/nick user [nickname]` | Manage Nicknames | Change or reset a nickname |
 | `/case id` · `/modlogs user` | Timeout Members | Show a case, or a member's history |
 | `/userinfo [user]` · `/serverinfo` | everyone | Info |

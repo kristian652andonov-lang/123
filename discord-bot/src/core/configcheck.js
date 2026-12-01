@@ -75,6 +75,23 @@ export function validateConfig(config) {
     errors.push('automod.antiSpam needs maxMessages > 1 and perSeconds > 0.');
   }
   if (am.blockedWords?.enabled && !Array.isArray(am.blockedWords.words)) errors.push('automod.blockedWords.words must be a list.');
+  if (am.exemptChannels !== undefined && !(Array.isArray(am.exemptChannels) && am.exemptChannels.every((k) => typeof k === 'string'))) {
+    errors.push(`automod.exemptChannels must be a list of channel keys, e.g. ['ru.mediacontent'].`);
+  }
+  if (am.massMention?.enabled && !(Number.isInteger(am.massMention.maxMentions) && am.massMention.maxMentions >= 1)) {
+    errors.push('automod.massMention.maxMentions must be a whole number ≥ 1.');
+  }
+
+  const tickets = config.tickets ?? {};
+  if (tickets.maxOpenPerUser !== undefined && !(Number.isInteger(tickets.maxOpenPerUser) && tickets.maxOpenPerUser >= 1)) {
+    errors.push('tickets.maxOpenPerUser must be a whole number ≥ 1.');
+  }
+  if (
+    tickets.transcriptLimit !== undefined &&
+    !(Number.isInteger(tickets.transcriptLimit) && tickets.transcriptLimit >= 0 && tickets.transcriptLimit <= 5000)
+  ) {
+    errors.push('tickets.transcriptLimit must be a whole number from 0 to 5000.');
+  }
 
   const tv = config.tempVoice ?? {};
   if (tv.userLimit !== undefined && (!Number.isInteger(tv.userLimit) || tv.userLimit < 0 || tv.userLimit > 99)) {

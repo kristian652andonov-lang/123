@@ -20,11 +20,15 @@ export function auditReason(moderator, reason) {
   return truncate(`${moderator?.tag ?? moderator?.username ?? 'bot'}: ${reason || '-'}`, 512);
 }
 
-/** Time a member out (mute) for `ms` (capped at 28 days). */
+/**
+ * Time a member out (mute) for `ms` (capped at 28 days). Unlike kick/ban, the DM is sent AFTER the
+ * timeout succeeded: the member stays on the server (so the DM still arrives), and a timeout that
+ * Discord refuses must not produce a "you have been muted" message.
+ */
 export async function timeoutMember(ctx, guild, member, ms, moderator, reason, { notify = true } = {}) {
   const durationMs = Math.min(ms, MAX_TIMEOUT_MS);
-  if (notify) await notifyUser(ctx, guild, member.user, { type: 'mute', reason, durationMs, moderator });
   await member.timeout(durationMs, auditReason(moderator, reason));
+  if (notify) await notifyUser(ctx, guild, member.user, { type: 'mute', reason, durationMs, moderator });
   return createCase(ctx, guild, {
     type: 'mute',
     target: member.user,

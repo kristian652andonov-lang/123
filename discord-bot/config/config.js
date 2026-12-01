@@ -205,7 +205,7 @@ export default {
     enabled: true,
     maxOpenPerUser: 1,
     pingStaff: true, // ping the Moderator role when a ticket is opened
-    transcriptLimit: 500, // max messages saved to ticket-log when a ticket is closed
+    transcriptLimit: 500, // max messages saved to ticket-log when a ticket is closed (0 = no transcript file, max 5000)
   },
 
   // ---------------------------------------------------------------------------

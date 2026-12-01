@@ -227,6 +227,8 @@ try {
       'Discord refused the privileged intents. In the Developer Portal → your app → Bot, enable\n' +
         '  • SERVER MEMBERS INTENT\n  • MESSAGE CONTENT INTENT\nthen start the bot again.',
     );
+  } else if (['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT'].includes(err.code ?? err.cause?.code)) {
+    log.error(`Could not reach Discord (${err.code ?? err.cause?.code}). Check the internet connection, VPN or firewall, then start the bot again.`);
   } else {
     log.error('Login failed:', err);
   }

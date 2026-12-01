@@ -60,7 +60,8 @@ function leftovers(raw, lang, where) {
   for (const m of `${raw}\n${text}`.matchAll(/\{(link|channel|role|emoji):([^{}\s]+)\}/g)) {
     const [, kind, arg] = m;
     let fine = true;
-    if (kind === 'link') fine = !!config.links?.[arg];
+    // An empty link is hidden on purpose (its line disappears); only an unknown name is a typo.
+    if (kind === 'link') fine = Object.prototype.hasOwnProperty.call(config.links ?? {}, arg);
     if (kind === 'role') fine = ['admin', 'moderator', ...LANGS].includes(arg);
     if (kind === 'emoji') fine = config.emojiFallbacks?.[arg] !== undefined || emojiFiles.has(arg);
     if (kind === 'channel') {

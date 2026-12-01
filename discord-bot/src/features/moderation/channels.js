@@ -173,12 +173,12 @@ function slowmodeLabel(seconds, lang) {
 
 /** /slowmode seconds channel? */
 export async function slowmode(ctx, interaction) {
-  if (!(await requirePermission(ctx, interaction, PermissionFlagsBits.ManageChannels))) return;
+  if (!(await requirePermission(ctx, interaction, PermissionFlagsBits.ModerateMembers))) return;
   const lang = ctx.interactionLang(interaction);
   const seconds = interaction.options.getInteger('seconds', true);
   const channel = targetChannel(interaction);
   if (!channel || !SLOWMODE_TYPES.has(channel.type)) return refuse(interaction, tr(S, lang, 'slowmodeBadChannel'));
-  if (!memberCan(channel, interaction.member, PermissionFlagsBits.ManageChannels)) {
+  if (!memberCan(channel, interaction.member, PermissionFlagsBits.ViewChannel)) {
     return refuse(interaction, tr(COMMON, lang, 'noPermission'));
   }
   const previous = channel.rateLimitPerUser ?? 0;
@@ -260,7 +260,7 @@ async function lockableChannel(ctx, interaction, lang) {
     await refuse(interaction, tr(S, lang, 'lockBadChannel'));
     return null;
   }
-  if (!memberCan(channel, interaction.member, PermissionFlagsBits.ManageChannels)) {
+  if (!memberCan(channel, interaction.member, PermissionFlagsBits.ViewChannel)) {
     await refuse(interaction, tr(COMMON, lang, 'noPermission'));
     return null;
   }
@@ -269,7 +269,7 @@ async function lockableChannel(ctx, interaction, lang) {
 
 /** /lock channel? reason? */
 export async function lock(ctx, interaction) {
-  if (!(await requirePermission(ctx, interaction, PermissionFlagsBits.ManageChannels))) return;
+  if (!(await requirePermission(ctx, interaction, PermissionFlagsBits.ModerateMembers))) return;
   const lang = ctx.interactionLang(interaction);
   const channel = await lockableChannel(ctx, interaction, lang);
   if (!channel) return;
@@ -312,7 +312,7 @@ export async function lock(ctx, interaction) {
 
 /** /unlock channel? reason? */
 export async function unlock(ctx, interaction) {
-  if (!(await requirePermission(ctx, interaction, PermissionFlagsBits.ManageChannels))) return;
+  if (!(await requirePermission(ctx, interaction, PermissionFlagsBits.ModerateMembers))) return;
   const lang = ctx.interactionLang(interaction);
   const channel = await lockableChannel(ctx, interaction, lang);
   if (!channel) return;

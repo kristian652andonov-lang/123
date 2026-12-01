@@ -202,7 +202,7 @@ export const COMMANDS = [
 
   command(
     'slowmode',
-    PermissionFlagsBits.ManageChannels,
+    PermissionFlagsBits.ModerateMembers,
     'Set slowmode in a channel',
     'Настроить медленный режим в канале',
   )
@@ -220,7 +220,7 @@ export const COMMANDS = [
 
   command(
     'lock',
-    PermissionFlagsBits.ManageChannels,
+    PermissionFlagsBits.ModerateMembers,
     'Stop members from writing in a channel',
     'Запретить участникам писать в канале',
   )
@@ -229,7 +229,7 @@ export const COMMANDS = [
 
   command(
     'unlock',
-    PermissionFlagsBits.ManageChannels,
+    PermissionFlagsBits.ModerateMembers,
     'Let members write in a locked channel again',
     'Снова разрешить участникам писать в закрытом канале',
   )

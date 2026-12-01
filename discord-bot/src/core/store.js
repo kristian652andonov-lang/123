@@ -27,13 +27,16 @@ export function defaultGuildState() {
     nextCase: 1,
     /** Temporary bans: userId → { until: epochMs, caseId }. */
     tempbans: {},
-    /** Tickets: next number + open tickets by channel id → { userId, number, lang, createdAt, subject }. */
+    /** Tickets: next number + open tickets by channel id → { userId, number, lang, createdAt, subject, claimedBy? }. */
     tickets: { next: 1, open: {} },
     /** Join-to-create voice channels: channelId → { ownerId, createdAt }. */
     tempVoice: {},
     /** Members already welcomed: userId → ['ru', 'en']. */
     welcomed: {},
-    /** Misc values (e.g. iconHash). */
+    /**
+     * Misc values: iconHash (server icon file hash, setup), channelNames ({ channelId → { wanted, actual } },
+     * setup's memo of how Discord stored a layout name), locks ({ channelId → { roles: [roleId] } }, /lock).
+     */
     meta: {},
   };
 }
